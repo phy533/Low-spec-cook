@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#f6e7cb">
+<title>저사양 키친 — 동네 작은 식당 (ALPHA v1.0.0)</title>
+<meta name="description" content="저사양 키친 — 1인칭 3D 걷는 식당 & 요리 시뮬레이터. 작은 동네 식당에서 시작해 직접 요리하고 서빙하며 골목 맛집으로 키워 보세요. 계란후라이·라면·볶음밥, 화구 수리와 가게 확장, 레시피는 계속 추가됩니다. Three.js WebGL, 폰/PC.">
+<meta name="keywords" content="저사양 키친, Low-spec cook, 요리 게임, 식당 시뮬레이터, 3D 웹 게임, Three.js, 모바일 요리게임, 동네 식당">
+<meta property="og:title" content="저사양 키친 — 동네 작은 식당 (ALPHA v1.0.0)">
+<meta property="og:description" content="작은 동네 식당에서 골목 맛집까지. 냉장고에서 재료를 꺼내 도마에서 썰고, 화구에서 볶고, 손님에게 서빙하라!">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://phy533.github.io/Low-spec-cook/">
+<link rel="canonical" href="https://phy533.github.io/Low-spec-cook/">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+<div id="app">
+  <canvas id="game" aria-label="저사양 키친 3D 화면"></canvas>
+  <div id="fade"></div>
+
+  <!-- ======= HUD ======= -->
+  <div id="hud" class="off" aria-label="게임 상태">
+    <div class="hud-tl">
+      <div class="money-pill" id="moneyPill" title="보유 자금"><span class="w">₩</span><b id="moneyVal">0</b></div>
+      <div class="sub-pills">
+        <div class="spill sat" title="평판"><span>⭐</span><b id="satVal">3.5</b><i class="satbar"><b id="satFill"></b></i></div>
+        <div class="spill stage" id="stagePill">1단계 · 작은 동네 식당</div>
+      </div>
+      <div class="held-pill off" id="heldPill"></div>
+      <button id="devChip" class="dev-chip off" type="button" title="개발자 도구 열기">DEV · <b id="devFps">60</b>fps · <b id="devDc">0</b>dc</button>
+      <div id="devPanel" class="dev-panel off"><span>TRI <b id="devTri">0k</b></span><button id="btnDevTools" class="dev-open" type="button">🧪 개발자 도구</button></div>
+    </div>
+
+    <div class="hud-tr">
+      <button class="hbtn wide" id="btnShop" type="button" title="가게 관리 (Tab)">🏪 관리</button>
+      <button class="hbtn" id="btnFull" type="button" title="전체화면 (F)" aria-label="전체화면">⛶</button>
+      <button class="hbtn" id="btnGear" type="button" title="설정" aria-label="설정">⚙</button>
+    </div>
+
+    <div id="orderStrip" class="hud-tc" aria-label="주문 현황"></div>
+    <div id="crosshair" aria-hidden="true"></div>
+    <div id="guide" class="guide"></div>
+
+    <div id="joy" aria-label="이동 조이스틱">
+      <div id="joyBase"></div>
+      <div id="joyKnob"></div>
+    </div>
+
+    <div class="hud-br">
+      <div id="actInfo" class="act-info">
+        <div id="focusChip" class="focus-chip off"></div>
+        <div id="actHint" class="act-hint off"></div>
+      </div>
+      <div class="act-row">
+        <button id="btnDrop" class="abtn drop off" type="button" title="손에 든 것 버리기" aria-label="버리기">🗑</button>
+        <button id="btnAct" class="abtn act off" type="button"><span class="ic" id="actIc">✋</span><span id="actTxt">상호작용</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======= 타이틀 ======= -->
+  <div id="title" class="screen">
+    <div class="t-card">
+      <div class="t-badge">ALPHA <b>v1.0.0</b> · 1인칭 3D 요리·서빙</div>
+      <h1 class="t-name">저사양 <span>키친</span></h1>
+      <div class="t-sub">작은 동네 식당 → 인기 골목 맛집<small>냉장고에서 꺼내고 · 도마에서 썰고 · 화구에서 볶아서 손님에게</small></div>
+      <div class="t-btns">
+        <button class="btn primary big" id="btnStart" type="button">▶ 영업 시작하기</button>
+        <div class="t-row">
+          <button class="btn ghost sm" id="btnTitleHelp" type="button">📖 조작 방법</button>
+          <button class="btn ghost sm" id="btnTitleSet" type="button">⚙ 설정</button>
+        </div>
+      </div>
+      <div class="t-save" id="titleSave"></div>
+      <div class="t-foot">Three.js WebGL · 폰/PC · 가로 화면 권장 · 알림 토스트 없음</div>
+    </div>
+  </div>
+
+  <!-- ======= 모달 (상점 · 설정 · 재료 고르기 · 도움말 · 개발자) ======= -->
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="panel">
+      <div class="panel-head"><div id="panelTitle" class="panel-title"></div><button class="xbtn" id="panelClose" type="button" aria-label="닫기">✕</button></div>
+      <div class="panel-body" id="panelBody"></div>
+    </div>
+  </div>
+
+  <!-- ======= 부팅 ======= -->
+  <div id="boot">
+    <div class="boot-box">
+      <div class="boot-name">🍳 저사양 키친</div>
+      <div class="boot-bar"><i id="bootFill"></i></div>
+      <div class="boot-txt" id="bootTxt">주방 불 켜는 중…</div>
+      <div class="boot-sub" id="bootSub"></div>
+      <button id="bootRetry" type="button" style="display:none">다시 시도</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* Three.js 로더 — ES 모듈 빌드, unpkg → jsDelivr → cdnjs 순서로 대체 주소 시도 */
+window.__LSK_LIBS__ = [
+  { name: 'three', global: 'THREE', urls: [
+    'https://unpkg.com/three@0.160.0/build/three.module.min.js',
+    'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js'
+  ] }
+];
+</script>
+<script src="js/recipes.js?v=1"></script>
+<script src="js/audio.js?v=1"></script>
+<script src="js/world.js?v=1" onerror="window.__lskScriptError=true"></script>
+<script src="js/game.js?v=1" onerror="window.__lskScriptError=true"></script>
+<script>
+(function () {
+  var boot = document.getElementById('boot');
+  var txt = document.getElementById('bootTxt'), sub = document.getElementById('bootSub');
+  var fill = document.getElementById('bootFill'), retry = document.getElementById('bootRetry');
+  function say(t, s) { if (t != null) txt.textContent = t; if (s != null) sub.textContent = s; }
+  function fail(msg, detail) {
+    if (window.__lskBootErr) return;
+    window.__lskBootErr = msg;
+    boot.classList.add('err');
+    say(msg, detail || ''); retry.style.display = 'inline-block';
+    try { console.error('[boot]', msg, detail); } catch (e) {}
+  }
+  window.__lskBootFail = fail;
+  retry.addEventListener('click', function () { location.reload(); });
+  function importWithTimeout(url, ms) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = setTimeout(function () { if (done) return; done = true; reject(new Error('timeout')); }, ms);
+      import(url).then(function (mod) { if (done) return; done = true; clearTimeout(timer); resolve(mod); },
+        function (err) { if (done) return; done = true; clearTimeout(timer); reject(err || new Error('import failed')); });
+    });
+  }
+  function bootLib(lib) {
+    if (window[lib.global]) return Promise.resolve();
+    var i = 0;
+    function next() {
+      if (i >= lib.urls.length) return Promise.reject(new Error('all failed'));
+      return importWithTimeout(lib.urls[i++], 10000).then(function (mod) {
+        var T = (mod && mod.WebGLRenderer) ? mod : (mod && mod.default);
+        if (T && T.WebGLRenderer) { window[lib.global] = T; return; }
+        return next();
+      }, function () { return next(); });
+    }
+    return next();
+  }
+  if (window.__lskScriptError || typeof window.LSK_BOOT === 'undefined') {
+    fail('게임 파일을 불러오지 못했어요', '네트워크를 확인하고 [다시 시도]를 눌러 주세요.');
+    return;
+  }
+  say('3D 엔진(Three.js) 불러오는 중…', ''); fill.style.width = '25%';
+  bootLib(window.__LSK_LIBS__[0]).then(function () {
+    fill.style.width = '80%'; say('가게 문 여는 중…', '');
+    setTimeout(function () {
+      try { window.LSK_BOOT(); } catch (e) { fail('가게를 열지 못했어요', (e && e.message) ? String(e.message) : ''); }
+    }, 30);
+  }, function () {
+    fail('3D 엔진(Three.js)을 불러오지 못했어요', '인터넷 연결을 확인하고 [다시 시도]를 눌러 주세요.');
+  });
+})();
+</script>
+</body>
+</html>
