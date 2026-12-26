@@ -1,5 +1,5 @@
 /* ============================================================
-   저사양 키친 · 공용 계정 + 클라우드 저장 클라이언트 (ALPHA v1.1.0)
+   저사양 키친 · 공용 계정 + 클라우드 저장 클라이언트 (ALPHA v1.1.1)
    - 저사양 FPS(phy533/Low-spec-fps) 와 같은 Supabase 계정(game_accounts)을
      그대로 쓴다 (fps_login / fps_register).
    - 서버의 fps_login 은 기존 session_token 이 있으면 그대로 돌려주므로

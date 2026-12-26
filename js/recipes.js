@@ -1,6 +1,6 @@
 /* =====================================================
    저사양 키친 — 데이터 기반 레시피·재료·단계 정의
-   ALPHA v1.1.0
+   ALPHA v1.1.1
    -----------------------------------------------------
    새 요리를 추가할 때는 아래 RECIPES 배열에 항목 하나만
    추가하면 됩니다(재료 → 조리 → 담기 → 서빙 흐름은 공통).
@@ -12,7 +12,9 @@
   const THRESH = {
     RAW_END: 0.42,     // 0 ~ 0.42 : 덜 익음
     PERFECT_END: 0.92, // 0.42 ~ 0.92 : 딱 좋음!
-    RISKY_END: 1.15    // 0.92 ~ 1.15 : 탈 위험!   / 1.15 이상 : 탐!
+    RISKY_END: 1.38,   // v1.1.1: 0.92 ~ 1.38 — '딱 좋음!' 이후 탐까지의 여유를 2배(0.23→0.46)로 늘림
+    WARN_AT: 1.24,     // 1.24 ~ 1.38 : 타기 직전 경고음 + 붉은 펄스 게이지
+    MAX_PROGRESS: 1.6
   };
 
   /* ---------- 원재료 (냉장고 · 식재료 선반) ---------- */
@@ -87,7 +89,10 @@
   function cookStatus(p) {
     if (p < THRESH.RAW_END) return { id: 'raw', text: '덜 익음', color: '#e8b04a' };
     if (p < THRESH.PERFECT_END) return { id: 'perfect', text: '딱 좋음!', color: '#3fa66a' };
-    if (p < THRESH.RISKY_END) return { id: 'risky', text: '탈 위험!', color: '#e2674a' };
+    if (p < THRESH.RISKY_END) {
+      if (p >= THRESH.WARN_AT) return { id: 'risky', text: '곧 탐!', color: '#d9483b', warn: true };
+      return { id: 'risky', text: '탈 위험!', color: '#e2674a', warn: false };
+    }
     return { id: 'burnt', text: '탐!', color: '#b83227' };
   }
 
@@ -97,6 +102,7 @@
   ITEMS.chopped_onion = { id: 'chopped_onion', kind: 'raw', name: '썬 대파', icon: '🔪', note: '라면·볶음밥 재료' };
   ITEMS.plate = { id: 'plate', kind: 'plate', name: '깨끗한 접시', icon: '🍽️' };
   ITEMS.dirty_plate = { id: 'dirty_plate', kind: 'dirty', name: '빈 접시', icon: '🍽️' };
+  ITEMS.mop = { id: 'mop', kind: 'tool', name: '대걸레', icon: '🧹' };
   RECIPES.forEach(function (r) {
     ITEMS['dish_' + r.id] = { id: 'dish_' + r.id, kind: 'dish', name: r.name, icon: r.icon, recipe: r.id };
   });
@@ -106,23 +112,23 @@
     null,
     {
       n: 1, name: '작은 동네 식당', icon: '🏠',
-      tables: 2, burners: 1, spawnMin: 13, spawnMax: 21, patience: 70, tipBonus: 0,
+      tables: 2, burners: 1, spawnMin: 13, spawnMax: 21, patience: 110, plates: 4, tipBonus: 0,
       recipes: ['fried_egg', 'ramen'],
-      desc: '테이블 2 · 화구 1 · 계란후라이 · 라면'
+      desc: '테이블 2 · 화구 1 · 접시 4장 · 계란후라이 · 라면'
     },
     {
       n: 2, name: '동네 단골 식당', icon: '🏡', price: 35000,
-      tables: 4, burners: 2, spawnMin: 9.5, spawnMax: 15.5, patience: 74, tipBonus: 0,
+      tables: 4, burners: 2, spawnMin: 9.5, spawnMax: 15.5, patience: 120, plates: 6, tipBonus: 0,
       recipes: ['fried_egg', 'ramen', 'fried_rice'],
-      desc: '테이블 4 · 화구 2 · 볶음밥 해금 · 손님 더 자주',
-      perks: ['🪑 테이블 2 → 4개', '🔥 화구 1 → 2개', '🍚 볶음밥 레시피 해금', '🚶 손님 방문 더 자주']
+      desc: '테이블 4 · 화구 2 · 접시 6장 · 볶음밥 해금 · 🧑‍🍳 아르바이트 해금',
+      perks: ['🪑 테이블 2 → 4개', '🔥 화구 1 → 2개', '🍽️ 접시 4 → 6장', '🍚 볶음밥 레시피 해금', '🧑‍🍳 아르바이트(서빙·설거지) 해금', '🚶 손님 방문 더 자주']
     },
     {
       n: 3, name: '인기 골목 맛집', icon: '🏮', price: 120000,
-      tables: 6, burners: 3, spawnMin: 6.5, spawnMax: 11, patience: 78, tipBonus: 0.25,
+      tables: 6, burners: 3, spawnMin: 6.5, spawnMax: 11, patience: 130, plates: 8, tipBonus: 0.25,
       recipes: ['fried_egg', 'ramen', 'fried_rice'],
-      desc: '테이블 6 · 화구 3 · 팁 +25% · 꽃·조명 장식',
-      perks: ['🪑 테이블 4 → 6개', '🔥 화구 2 → 3개', '💰 팁 보너스 +25%', '🌼 꽃·화분·펜던트 조명 장식']
+      desc: '테이블 6 · 화구 3 · 접시 8장 · 팁 +25% · 꽃·조명 장식',
+      perks: ['🪑 테이블 4 → 6개', '🔥 화구 2 → 3개', '🍽️ 접시 6 → 8장', '💰 팁 보너스 +25%', '🌼 꽃·화분·펜던트 조명 장식']
     }
   ];
 
@@ -142,9 +148,30 @@
     }
   };
 
+  /* ---------- 아르바이트(직원) — 2단계부터 고용 (역할별 따로) · 하루 급여는 영업 마감 정산에서 차감 ---------- */
+  const STAFF = {
+    server: {
+      id: 'server', role: 'server', name: '서빙 알바', icon: '🧑‍🍳', wage: 3000, unlockStage: 2,
+      desc: '주문 받기 · 카운터/화구의 완성 요리를 손님에게 서빙 · 빈 접시를 개수대로',
+      short: '주문 받기 · 서빙 · 빈 접시 정리'
+    },
+    washer: {
+      id: 'washer', role: 'washer', name: '설거지 알바', icon: '🧽', wage: 2500, unlockStage: 2,
+      desc: '빈 접시를 모아 개수대에서 설거지 → 접시 더미로 돌려놓기',
+      short: '빈 접시 수거 · 설거지 · 접시 더미 복귀'
+    }
+  };
+  const PLATE_BUY_PRICE = 500;
+  const SHOP_NAME_DEFAULT = '저사양 키친';
+  const SHOP_NAME_MAX = 16;
+
   window.LSK_DATA = {
-    VERSION: '1.1.0',
+    VERSION: '1.1.1',
     THRESH: THRESH,
+    STAFF: STAFF,
+    PLATE_BUY_PRICE: PLATE_BUY_PRICE,
+    SHOP_NAME_DEFAULT: SHOP_NAME_DEFAULT,
+    SHOP_NAME_MAX: SHOP_NAME_MAX,
     RAW: RAW,
     RECIPES: RECIPES,
     QUALITY: QUALITY,

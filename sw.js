@@ -1,15 +1,15 @@
-/* 저사양 키친 (Low-spec-cook) 오프라인 캐시 서비스 워커 — ALPHA v1.1.0 */
-const CACHE = 'lsc-v1.1.0';
+/* 저사양 키친 (Low-spec-cook) 오프라인 캐시 서비스 워커 — ALPHA v1.1.1 */
+const CACHE = 'lsc-v1.1.1';
 const CORE = [
   './',
   './index.html',
-  './style.css?v=3',
-  './js/recipes.js?v=3',
-  './js/audio.js?v=3',
-  './js/auth.js?v=3',
-  './js/net.js?v=3',
-  './js/world.js?v=3',
-  './js/game.js?v=3',
+  './style.css?v=4',
+  './js/recipes.js?v=4',
+  './js/audio.js?v=4',
+  './js/auth.js?v=4',
+  './js/net.js?v=4',
+  './js/world.js?v=4',
+  './js/game.js?v=4',
   './manifest.json',
   './icon-192.png',
   './icon-512.png'

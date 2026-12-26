@@ -1,8 +1,9 @@
 /* =====================================================
-   저사양 키친 — 게임 로직 (ALPHA v1.1.0)
+   저사양 키친 — 게임 로직 (ALPHA v1.1.1)
    1인칭 이동 · 조리 상태 기계 · 손님 AI · 가게 확장 · 저장 · 개발자 모드
    + 튜토리얼 모드(저장과 분리된 7단계 연습) · 레시피북
    + 공용 계정(@아이디) · 클라우드 저장 · 드롭인/아웃 멀티플레이(호스트 승계)
+   + v1.1.1: 접시 더미(4/6/8) · 카운터 임시 자리 · 떨어뜨림/파손/얼룩/대걸레/청결 · 아르바이트(서빙·설거지) · 가게 이름
    ===================================================== */
 (function () {
   'use strict';
@@ -15,12 +16,15 @@
   const ROOM_KEY_PREFIX = 'lsk_room_v1_';
   const PR = 0.27; // 플레이어 충돌 반지름
   const DAY_START_MIN = 540;   // 09:00 — 새 게임 시작 시각
-  const CLOCK_MIN_PER_SEC = 6; // 한 게임 시간 = 10초 → 하루 24시간 = 4분 (부드러운 24시간 사이클)
+  const CLOCK_MIN_PER_SEC = 2.4; // v1.1.1: 1게임 시간 = 25초 → 하루 24시간 = 10분 (느긋한 24시간 사이클)
 
   /* ---------- 저장/설정 상태 ---------- */
   const S = {
     money: 0, stage: 1, up: { speed: 0, interior: 0 }, served: 0, sat: 70,
-    day: 1, clock: DAY_START_MIN, dailyServed: 0, dailyRevenue: 0, dailyTips: 0,
+    day: 1, clock: DAY_START_MIN, dailyServed: 0, dailyRevenue: 0, dailyTips: 0, dailyWages: 0,
+    shopName: '저사양 키친',
+    plates: 4, plateTotal: 4, clean: 100,
+    staff: { server: false, washer: false },
     settings: { sound: true, sens: 1, dev: false }
   };
   let hasSave = false;
@@ -32,7 +36,8 @@
     held: null,
     burners: [], board: { item: null, chops: 0 }, tables: [], custs: [],
     spawnT: 4.5, time: 0, action: null, station: null, washT: 0, washBackup: null, firstOrder: true,
-    fps: 60, calls: 0, tris: 0, orderDirty: true
+    fps: 60, calls: 0, tris: 0, orderDirty: true,
+    messes: [], slots: [null, null, null, null, null, null], sinkDirty: 0, staffRt: null, floorDrop: false
   };
 
   /* ---------- 튜토리얼 모드 상태 (진짜 저장은 건드리지 않는 연습 샌드박스) ---------- */
@@ -112,6 +117,25 @@
       return (o && typeof o === 'object') ? o : null;
     } catch (e) { return null; }
   }
+  function normalizeShopName(v) {
+    let nm = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    if (!nm) nm = D.SHOP_NAME_DEFAULT || '저사양 키친';
+    const max = D.SHOP_NAME_MAX || 16;
+    if (nm.length > max) nm = nm.slice(0, max);
+    return nm;
+  }
+  function staffWages() {
+    let w = 0;
+    if (S.staff.server && D.STAFF.server) w += D.STAFF.server.wage;
+    if (S.staff.washer && D.STAFF.washer) w += D.STAFF.washer.wage;
+    return w;
+  }
+  function wageDetail() {
+    const arr = [];
+    if (S.staff.server) arr.push(D.STAFF.server.name + ' ₩' + fmt(D.STAFF.server.wage));
+    if (S.staff.washer) arr.push(D.STAFF.washer.name + ' ₩' + fmt(D.STAFF.washer.wage));
+    return arr.join(' + ');
+  }
   function applySaveObject(o) {
     if (!o || typeof o !== 'object') return false;
     S.money = Math.max(0, Math.floor(+o.money || 0));
@@ -125,6 +149,15 @@
     S.dailyServed = Math.max(0, Math.floor(+o.dailyServed || 0));
     S.dailyRevenue = Math.max(0, Math.floor(+o.dailyRevenue || 0));
     S.dailyTips = Math.max(0, Math.floor(+o.dailyTips || 0));
+    S.dailyWages = Math.max(0, Math.floor(+o.dailyWages || 0));
+    S.shopName = normalizeShopName(o.shopName);
+    const baseP = (D.STAGES[S.stage] && D.STAGES[S.stage].plates) || 4;
+    S.plateTotal = clamp(Math.floor(o.plateTotal == null ? baseP : +o.plateTotal), 0, 10);
+    S.plates = clamp(Math.floor(o.plates == null ? S.plateTotal : +o.plates), 0, S.plateTotal);
+    S.clean = clamp(o.clean == null ? 100 : +o.clean, 0, 100);
+    const ost = o.staff || {};
+    S.staff.server = !!ost.server && S.stage >= 2;
+    S.staff.washer = !!ost.washer && S.stage >= 2;
     const st = o.settings || {};
     S.settings.sound = st.sound !== false;
     S.settings.sens = clamp(+st.sens || 1, 0.5, 2);
@@ -139,8 +172,11 @@
   }
   function buildSaveObject() {
     return {
-      v: 2, money: S.money, stage: S.stage, up: S.up, served: S.served, sat: S.sat,
+      v: 3, money: S.money, stage: S.stage, up: S.up, served: S.served, sat: S.sat,
       day: S.day, clock: Math.round(S.clock), dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips,
+      dailyWages: S.dailyWages | 0, shopName: S.shopName,
+      plates: S.plates | 0, plateTotal: S.plateTotal | 0, clean: Math.round(S.clean),
+      staff: { server: !!S.staff.server, washer: !!S.staff.washer },
       settings: S.settings, savedAt: Date.now()
     };
   }
@@ -178,17 +214,52 @@
     for (let i = 0; i < R.custs.length; i++) { try { R.custs[i].dispose(); } catch (e) {} }
     R.custs.length = 0;
   }
+  function makeStaffRt(role) {
+    const home = role === 'server' ? { x: 0.45, z: 0.42 } : { x: 0.15, z: -2.48 };
+    return { role: role, x: home.x, z: home.z, yaw: role === 'server' ? Math.PI : 0, home: home, path: [], task: 'idle', timer: 0, carry: null, thinkT: 0, tIdx: -1, bIdx: -1, sIdx: -1, obj: null, moving: false };
+  }
   function initRuntime() {
     clearCustomers();
-    R.burners = [0, 1, 2].map(function () { return { contents: [], phase: 'empty', recipeId: null, progress: 0, cookware: 'pan', missing: '' }; });
+    R.burners = [0, 1, 2].map(function () { return { contents: [], phase: 'empty', recipeId: null, progress: 0, cookware: 'pan', missing: '', warnT: 0 }; });
     R.board = { item: null, chops: 0 };
     R.tables = [0, 1, 2, 3, 4, 5].map(function (i) {
-      return { idx: i, state: 'idle', order: null, patience: 1, eatT: 0, cust: null, dirtyOnTable: false, pay: 0, tip: 0, bubbleT: 0, lastDrawn: -1, dish: null, _dishKey: '' };
+      return { idx: i, state: 'idle', order: null, patience: 1, eatT: 0, cust: null, dirtyOnTable: false, pay: 0, tip: 0, bubbleT: 0, lastDrawn: -1, dish: null, _dishKey: '', lastMessCry: -99, messCryUntil: 0 };
     });
     for (let t = 0; t < 6; t++) world.setTableDish(t, null);
     R.spawnT = 4.0;
     R.action = null; R.station = null;
+    R.floorDrop = false;
+    // v1.1.1: 얼룩·카운터 자리·개수대 더러운 접시·접시 더미·직원 초기화
+    R.messes = [];
+    R.slots = [null, null, null, null, null, null];
+    R.sinkDirty = 0;
+    if (world.clearMesses) world.clearMesses();
+    for (let i = 0; i < 6; i++) world.setCounterSlot(i, null);
+    world.setSinkDirty(0);
+    world.setPlateStack(S.plates);
+    R.staffRt = { server: makeStaffRt('server'), washer: makeStaffRt('washer') };
+    staffSpawnAll();
     R.orderDirty = true;
+  }
+  function staffObj(role) {
+    const r = R.staffRt && R.staffRt[role];
+    if (!r) return null;
+    if (!r.obj && world.createStaff) { r.obj = world.createStaff(role); r.obj.setPose(r.x, r.z, r.yaw, false, r.carry); }
+    return r.obj;
+  }
+  function staffSpawnAll() {
+    if (!world || !R.staffRt) return;
+    ['server', 'washer'].forEach(function (role) {
+      const r = R.staffRt[role]; if (!r) return;
+      const on = !TUT.active && S.stage >= 2 && S.staff && S.staff[role];
+      if (on) staffObj(role);
+      else if (r.obj) { try { r.obj.dispose(); } catch (e) {} r.obj = null; }
+    });
+  }
+  function staffRebuildAfterStageChange() {
+    if (!R.staffRt) return;
+    ['server', 'washer'].forEach(function (role) { if (R.staffRt[role]) R.staffRt[role].obj = null; });
+    staffSpawnAll();
   }
 
   /* =====================================================
@@ -383,6 +454,110 @@
     return { ok: false, icon: '🪑', text: '빈 테이블', hint: '손님이 곧 옵니다', passive: true };
   }
 
+  /* ---------- v1.1.1: 접시 더미 · 카운터 자리 · 쓰레기통 · 대걸레 · 파손 ---------- */
+  function isBreakable(h) {
+    return !!h && (h.id === 'plate' || h.id === 'dirty_plate' || !!(D.ITEMS[h.id] && D.ITEMS[h.id].kind === 'dish'));
+  }
+  function platesAction() {
+    const held = R.held;
+    if (!held) {
+      if (S.plates > 0) return { ok: true, icon: '🍽️', text: '깨끗한 접시 집기', hint: '접시 더미 ' + S.plates + '장 남음 (총 ' + S.plateTotal + '장)', run: function () { S.plates = Math.max(0, S.plates - 1); setHeld({ id: 'plate' }); world.setPlateStack(S.plates); sfx('clink'); saveSoon(); } };
+      return { ok: false, icon: '🍽️', text: '접시가 없어요', hint: '🏪 가게 관리 → 새 접시 구매(₩' + D.PLATE_BUY_PRICE + ') 또는 개수대로 설거지하세요', passive: true };
+    }
+    if (held.id === 'plate') {
+      return { ok: true, icon: '🍽️', text: '접시 내려놓기', hint: '접시 더미 ' + S.plates + ' → ' + Math.min(S.plateTotal, S.plates + 1) + '장', run: function () { S.plates = Math.min(S.plateTotal, S.plates + 1); setHeld(null); world.setPlateStack(S.plates); sfx('clink'); saveSoon(); } };
+    }
+    return { ok: false, icon: '🍽️', text: '접시 더미', hint: '손이 가득 찼어요 — 깨끗한 접시는 여기에 내려놓을 수 있어요', passive: true };
+  }
+  function slotAction(si) {
+    const held = R.held, item = R.slots[si];
+    if (!item) {
+      if (!held) return { ok: false, icon: '🍽️', text: '카운터 자리', hint: '완성 요리나 깨끗한 접시를 들고 내려놓으세요', passive: true };
+      const def = D.ITEMS[held.id];
+      if ((def && def.kind === 'dish') || held.id === 'plate') return { ok: true, icon: '⬇️', text: '여기에 내려놓기', hint: def.icon + ' ' + itemName(held) + ' — 나중에 다시 집을 수 있어요', run: function () { placeSlot(si); } };
+      return { ok: false, icon: '🍽️', text: '카운터 자리', hint: '완성 요리나 깨끗한 접시만 올릴 수 있어요', passive: true };
+    }
+    if (held) return { ok: false, icon: '🍽️', text: '카운터 자리', hint: '이미 ' + itemName(item) + ' 이(가) 놓여 있어요', passive: true };
+    return { ok: true, icon: '✋', text: '내려놓은 것 집기', hint: itemName(item), run: function () { takeSlot(si); } };
+  }
+  function placeSlot(si) {
+    if (si < 0 || si > 5 || R.slots[si] || !R.held) return;
+    const it = Object.assign({}, R.held);
+    R.slots[si] = it; setHeld(null);
+    world.setCounterSlot(si, it); sfx('put'); saveSoon(); R.orderDirty = true;
+  }
+  function takeSlot(si) {
+    if (si < 0 || si > 5 || !R.slots[si] || R.held) return;
+    const it = R.slots[si]; R.slots[si] = null;
+    world.setCounterSlot(si, null); setHeld(Object.assign({}, it)); sfx('pick'); saveSoon(); R.orderDirty = true;
+  }
+  function trashAction() {
+    const held = R.held, hid = held ? held.id : null;
+    if (!held) return { ok: false, icon: '🗑', text: '쓰레기통', hint: '버릴 재료나 탄 요리를 들고 오세요', passive: true };
+    if (hid === 'plate' || hid === 'dirty_plate' || hid === 'mop') return { ok: false, icon: '🚫', text: '접시는 버릴 수 없어요', hint: '깨끗한 접시·빈 접시는 쓰레기가 아니에요 — 접시 더미에 두거나 개수대에서 씻으세요', passive: true };
+    const def = D.ITEMS[hid];
+    if (def && def.kind === 'raw') return { ok: true, icon: '🗑', text: '쓰레기통에 버리기', hint: def.icon + ' ' + def.name + ' 버리기', run: trashHeld };
+    if (def && def.kind === 'dish') {
+      if (held.quality === 'burnt' || held.quality === 'raw') return { ok: true, icon: '🗑', text: '탄 요리 버리기', hint: '🗑 ' + itemName(held) + ' 버리기', run: trashHeld };
+      return { ok: false, icon: '🚫', text: '멀쩡한 요리는 못 버려요', hint: '카운터에 내려놓거나 손님에게 서빙하세요', passive: true };
+    }
+    return { ok: false, icon: '🗑', text: '쓰레기통', hint: '이건 버릴 수 없어요', passive: true };
+  }
+  function trashHeld() {
+    if (!R.held) return;
+    const zp = (world.zonesInfo && world.zonesInfo()) || null;
+    const pos = zp && zp.trash ? zp.trash : { x: R.player.x, z: R.player.z };
+    setHeld(null);
+    if (world.popTrash) world.popTrash();
+    sfx('trash'); sfx('put');
+    world.floatText('🗑 버림', pos.x, 1.0, pos.z, '#ffd9b0');
+    saveSoon(); R.orderDirty = true;
+  }
+  function mopAction() {
+    const held = R.held;
+    if (held && held.id === 'mop') return { ok: true, icon: '🧹', text: '대걸레 내려놓기', run: function () { setHeld(null); sfx('put'); } };
+    if (held) return { ok: false, icon: '🧹', text: '대걸레', hint: '손이 가득 찼어요', passive: true };
+    return { ok: true, icon: '🧹', text: '대걸레 들기', hint: '바닥 얼룩을 닦아 청결을 회복해요', run: function () { setHeld({ id: 'mop' }); sfx('pick'); } };
+  }
+  function cleanMess(mi) {
+    const m = R.messes[mi]; if (!m) return;
+    R.messes.splice(mi, 1);
+    if (world.removeMess) world.removeMess(m.id);
+    if (R.messes.length === 0) S.clean = 100; else S.clean = Math.min(100, S.clean + 35);
+    sfx('mop');
+    world.floatText('✨ 깨끗!', m.x, 0.85, m.z, '#bfe8ff');
+    saveSoon(); R.orderDirty = true;
+  }
+  function doFloorDrop(remote, fx, fz) {
+    const held = R.held;
+    if (!isBreakable(held)) return;
+    let x, z;
+    if (remote && fx != null) { x = +fx; z = +fz; }
+    else {
+      const P = R.player;
+      x = P.x - Math.sin(P.yaw) * 0.5; z = P.z - Math.cos(P.yaw) * 0.5;
+      const b = world.walk || world.bounds;
+      x = clamp(x, b.x0 + 0.5, b.x1 - 0.5); z = clamp(z, b.z0 + 0.5, b.z1 - 0.5);
+    }
+    breakHeldAt(x, z);
+  }
+  function breakHeldAt(x, z) {
+    const held = R.held;
+    if (!isBreakable(held)) return;
+    const def = D.ITEMS[held.id];
+    const isDish = def.kind === 'dish';
+    R.held = null;
+    if (world.spawnShards) world.spawnShards(x, z);
+    const id = world.addMess(x, z, isDish ? 'shards_food' : 'shards_only', isDish ? held.recipe : null);
+    if (id != null) R.messes.push({ id: id, x: x, z: z, kind: isDish ? 'food' : 'shards', recipe: isDish ? held.recipe : null });
+    S.plateTotal = Math.max(0, S.plateTotal - 1);
+    if (S.plates > S.plateTotal) { S.plates = S.plateTotal; world.setPlateStack(S.plates); }
+    S.clean = Math.max(0, S.clean - 12);
+    sfx('shatter');
+    world.floatText('쨍그랑!', x, 0.95, z, '#fff0d0');
+    saveSoon(); R.orderDirty = true;
+  }
+
   function getAction(st) {
     const held = R.held;
     const hid = held ? held.id : null;
@@ -395,9 +570,10 @@
       }
       case 'stove': return stoveAction(st.idx);
       case 'board': return boardAction();
-      case 'plates':
-        if (!held) return { ok: true, icon: '🍽️', text: '깨끗한 접시 집기', run: function () { setHeld({ id: 'plate' }); sfx('clink'); } };
-        return { ok: false, icon: '🍽️', text: '깨끗한 접시 집기', hint: '손이 가득 찼어요', passive: true };
+      case 'plates': return platesAction();
+      case 'slot': return slotAction(st.idx);
+      case 'trash': return trashAction();
+      case 'mop': return mopAction();
       case 'sink':
         if (hid === 'dirty_plate') return { ok: true, icon: '🚰', text: '설거지하기', hint: '빈 접시 → 깨끗한 접시', run: doWash };
         return { ok: false, icon: '🚰', text: '개수대', hint: '더러운 접시를 들고 오세요', passive: true };
@@ -407,7 +583,7 @@
   }
 
   function updateFocus() {
-    if (R.mode !== 'play') { R.station = null; R.action = null; return; }
+    if (R.mode !== 'play' || R.modal) { R.station = null; R.action = null; R.floorDrop = false; return; }
     const px = R.player.x, pz = R.player.z, yaw = R.player.yaw;
     let best = null, bestScore = 1e9;
     const list = world.stations;
@@ -423,8 +599,27 @@
       const score = ad * 2.2 + d * 0.22;
       if (score < bestScore) { bestScore = score; best = st; }
     }
-    R.station = best;
-    R.action = best ? getAction(best) : null;
+    // v1.1.1: 대걸레를 들었거나 빈손이면 근처 바닥 얼룩 닦기 (시선각 무관 — 가깝기만 하면)
+    let messIdx = -1, messScore = 1e9;
+    if ((!R.held || R.held.id === 'mop') && R.messes && R.messes.length) {
+      for (let i = 0; i < R.messes.length; i++) {
+        const m = R.messes[i];
+        const d = Math.hypot(m.x - px, m.z - pz);
+        if (d > 1.55) continue;
+        const sc = d * 0.3;
+        if (sc < messScore) { messScore = sc; messIdx = i; }
+      }
+    }
+    if (messIdx >= 0 && (!best || messScore < bestScore)) {
+      best = { id: 'mess' + messIdx, kind: 'mess', idx: messIdx, x: R.messes[messIdx].x, y: 0.2, z: R.messes[messIdx].z, range: 1.6, name: '바닥 얼룩', icon: '🧹' };
+      R.station = best;
+      R.action = { ok: true, icon: '🧹', text: '바닥 닦기', hint: '대걸레로 닦아 청결을 회복해요', run: (function (mi) { return function () { cleanMess(mi); }; })(messIdx) };
+    } else {
+      R.station = best;
+      R.action = best ? getAction(best) : null;
+    }
+    // v1.1.1: 들고 있는 접시류를 바닥에 떨어뜨리기 — 보고 있는 곳에 상호작용이 없거나 아래를 내려다볼 때
+    R.floorDrop = !!(R.held && isBreakable(R.held) && (!best || R.player.pitch < -0.30));
   }
 
   function tryInteract() {
@@ -439,9 +634,13 @@
     }
     // 멀티 클라이언트: 공유 상태(화구·도마·테이블)를 바꾸는 행동은 방장에게 의도를 보낸다
     if (MULTI.active && !MULTI.host && st) {
-      if (st.kind === 'stove') { sendIntent('stove', st.idx, a.text); return; }
-      if (st.kind === 'board') { sendIntent('board', 0, a.text); return; }
-      if (st.kind === 'table') { sendIntent('table', st.idx, a.text); return; }
+      if (st.kind === 'stove') { sendIntent('stove', st.idx, { text: a.text }); return; }
+      if (st.kind === 'board') { sendIntent('board', 0, { text: a.text }); return; }
+      if (st.kind === 'table') { sendIntent('table', st.idx, { text: a.text }); return; }
+      if (st.kind === 'slot') { sendIntent('slot', st.idx); return; }
+      if (st.kind === 'plates') { sendIntent('plates', 0); return; }
+      if (st.kind === 'trash') { sendIntent('trash', 0); return; }
+      if (st.kind === 'mess') { return; } // 얼룩 닦기는 이 기기에서만 (호스트 스냅샷이 정리)
     }
     a.run();
     updateFocus();
@@ -470,9 +669,9 @@
     R.orderDirty = true;
   }
 
-  function serve(t) {
+  function serve(t, staffDish) {
     const T = R.tables[t];
-    const dish = R.held;
+    const dish = staffDish || R.held;
     if (!dish || T.state !== 'waiting') return;
     const rec = D.recipeById(T.order);
     const q = dish.quality, qm = D.QUALITY[q];
@@ -493,7 +692,7 @@
     }
     S.sat = clamp(S.sat + satDelta, 0, 100);
     T.state = 'eating'; T.eatT = (TUT.active && T.tut) ? 2.0 : 2.7; T.pay = pay; T.tip = tip; T.lastDrawn = -1;
-    R.held = null;
+    if (!staffDish) R.held = null;
     const T2 = R.tables[t];
     if (T2.cust) T2.cust.setBubble({ mode: 'reaction', icon: reaction.icon, text: reaction.text, tone: tone });
     if (T2.cust && T2.cust.setMood) T2.cust.setMood(match && (q === 'perfect' || q === 'good') ? 'happy' : 'impatient');
@@ -645,6 +844,17 @@
       const T = R.tables[t], c = T.cust;
       if (!c || c.phase !== 'seated') continue;
       if (T.state === 'ordering' || T.state === 'waiting') {
+        // v1.1.1: 근처에 바닥 얼룩이 있으면 잠깐 짜증 반응 (7초 쿨다운, 1.7초 표시)
+        if (R.messes.length && R.time - (T.lastMessCry == null ? -99 : T.lastMessCry) > 7) {
+          let nearMess = false;
+          for (let mi = 0; mi < R.messes.length; mi++) { if (Math.hypot(R.messes[mi].x - c.g.position.x, R.messes[mi].z - c.g.position.z) < 2.4) { nearMess = true; break; } }
+          if (nearMess) { T.lastMessCry = R.time; T.messCryUntil = R.time + 1.7; T.lastDrawn = -1; }
+        }
+        if (T.messCryUntil && R.time < T.messCryUntil) {
+          c.setBubble({ mode: 'reaction', icon: '😒', text: '바닥이 지저분해…', tone: 'coral' });
+          if (c.setMood) c.setMood('impatient');
+          continue;
+        }
         const p = Math.round(T.patience * 40) / 40;
         if (T.lastDrawn !== p) {
           T.lastDrawn = p;
@@ -693,7 +903,7 @@
     if (keys['KeyA'] || keys['ArrowLeft']) ix -= 1;
     const mag = Math.hypot(ix, iy);
     if (mag > 1) { ix /= mag; iy /= mag; }
-    const sp = 2.65;
+    const sp = 4.0; // v1.1.1: 이동 속도 2.65 → 4.0 m/s
     const fx = -Math.sin(P.yaw), fz = -Math.cos(P.yaw);
     const rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw);
     const tx = (fx * iy + rx * ix) * sp, tz = (fz * iy + rz * ix) * sp;
@@ -792,11 +1002,27 @@
       if (B.phase === 'cook') {
         const rec = D.recipeById(B.recipeId);
         const mul = 1 - S.up.speed * 0.08; // v1.0.1: 업그레이드해도 편안하게 레벨당 8% 단축
-        B.progress = Math.min(1.5, B.progress + dt * mul / rec.cookTime);
+        B.progress = Math.min(D.THRESH.MAX_PROGRESS || 1.6, B.progress + dt * mul / rec.cookTime);
         // 튜토리얼: 초보자가 절대 태우지 않도록 '딱 좋음!' 구간 안(0.80)에서 부드럽게 멈춘다
         if (TUT.active && B.recipeId === 'fried_egg') B.progress = Math.min(B.progress, 0.80);
+        // v1.1.1: 타기 직전 경고음 — 경고 구간(WARN_AT ~ RISKY_END)에 들어가면 0.75초마다 삐! 삐!
+        const stw = D.cookStatus(B.progress);
+        if (stw && stw.warn) {
+          B.warnT = (B.warnT || 0) - dt;
+          if (B.warnT <= 0) { B.warnT = 0.75; sfx('warn'); }
+        } else B.warnT = 0;
       }
     }
+    // v1.1.1: 바닥 얼룩 → 청결·평판 하락 (닦으면 즉시 회복)
+    if (R.messes.length > 0) {
+      const mc = Math.min(3, R.messes.length);
+      S.clean = Math.max(0, S.clean - dt * 0.9 * mc);
+      S.sat = Math.max(0, S.sat - dt * 0.22 * mc);
+    } else if (S.clean < 100) {
+      S.clean = Math.min(100, S.clean + dt * 1.5);
+    }
+    // v1.1.1: 아르바이트 직원
+    updateStaff(dt);
     // 설거지 진행
     washStep(dt);
     // 테이블 타이머
@@ -839,6 +1065,289 @@
   }
 
   /* =====================================================
+     v1.1.1: 아르바이트(서빙·설거지) — 자율 걷기 · 주문 · 서빙 · 설거지
+     ===================================================== */
+  function staffTableStand(t) { const tb = world.tablePos(t); return { x: tb.x, z: tb.z - 0.86 }; }
+  function staffSinkStand() { const sp = world.sinkPos; return { x: sp.x, z: sp.z + 0.72 }; }
+  function staffPlatesStand() { const pp = world.platesPos || { x: 2.38, z: -3.2 }; return { x: pp.x, z: pp.z + 0.75 }; }
+  function staffBurnerStand(i) { const bp = world.burnerPos(i); return { x: bp.x, z: bp.z + 0.72 }; }
+  function staffSlotStand(si) {
+    const zs = world.zonesInfo ? world.zonesInfo() : null;
+    const sp = zs && zs.slots && zs.slots[si] ? zs.slots[si] : { x: 0, z: 1.05 };
+    return { x: sp.x, z: sp.z - 0.58 };
+  }
+  function staffSetPath(r, tx, tz) {
+    const dz = world.dividerZ ? world.dividerZ() : 1.05, half = (world.gapHalf ? world.gapHalf() : 0.95) - 0.22;
+    const pts = [];
+    const sideF = r.z > dz ? 1 : -1, sideT = tz > dz ? 1 : -1;
+    if (sideF !== sideT) {
+      const gx = clamp((r.x + tx) / 2, -half, half);
+      pts.push({ x: gx, z: dz + sideF * 0.42 });
+      pts.push({ x: gx, z: dz - sideF * 0.42 });
+    }
+    pts.push({ x: tx, z: tz });
+    r.path = pts;
+  }
+  function staffWalk(r, dt, speed) {
+    if (!r.path || !r.path.length) return true;
+    let step = (speed || 2.75) * dt, moved = false;
+    while (step > 0 && r.path.length) {
+      const w = r.path[0];
+      const dx = w.x - r.x, dz = w.z - r.z, d = Math.hypot(dx, dz);
+      if (d <= step) { r.x = w.x; r.z = w.z; step -= d; r.path.shift(); }
+      else { r.x += dx / d * step; r.z += dz / d * step; r.yaw = Math.atan2(dx, dz); moved = true; step = 0; }
+    }
+    r.moving = moved || r.path.length > 0;
+    return r.path.length === 0;
+  }
+  function findWaitingTable(recipeId) {
+    for (let t = 0; t < stageDef().tables; t++) {
+      const T = R.tables[t];
+      if (T.state === 'waiting' && T.order && (!recipeId || T.order === recipeId)) return t;
+    }
+    return -1;
+  }
+  function findOrderingTable() {
+    for (let t = 0; t < stageDef().tables; t++) {
+      const T = R.tables[t];
+      if (T.state === 'ordering' && T.cust && T.cust.phase === 'seated') return t;
+    }
+    return -1;
+  }
+  function findDirtyTable() {
+    for (let t = 0; t < stageDef().tables; t++) {
+      const T = R.tables[t];
+      if (T.state === 'dirty' && T.dirtyOnTable) return t;
+    }
+    return -1;
+  }
+  function findReadyBurner(needRecipe) {
+    for (let i = 0; i < world.burnerCount; i++) {
+      const B = R.burners[i];
+      if (B.phase !== 'cook') continue;
+      const q = D.qualityFromProgress(B.progress);
+      if (q !== 'perfect' && q !== 'good') continue;
+      if (needRecipe && B.recipeId !== needRecipe) continue;
+      return i;
+    }
+    return -1;
+  }
+  function findSlotWith(pred) {
+    for (let i = 0; i < 6; i++) { const it = R.slots[i]; if (it && pred(it)) return i; }
+    return -1;
+  }
+  function findEmptySlot() { for (let i = 0; i < 6; i++) if (!R.slots[i]) return i; return -1; }
+
+  function serverStep(r, dt) {
+    if (r.task === 'rest') {
+      if (staffWalk(r, dt, 2.5)) { r.task = 'idle'; r.thinkT = 0.35; }
+      return;
+    }
+    if (r.task === 'idle') {
+      r.thinkT -= dt;
+      if (r.thinkT > 0) return;
+      r.thinkT = 0.3;
+      if (r.carry) {
+        if (r.carry.id === 'dirty_plate') { const p = staffSinkStand(); staffSetPath(r, p.x, p.z); r.task = 'deliverDirty'; return; }
+        if (r.carry.id === 'plate') { const p = staffPlatesStand(); staffSetPath(r, p.x, p.z); r.task = 'returnPlate'; return; }
+        if (D.ITEMS[r.carry.id] && D.ITEMS[r.carry.id].kind === 'dish') {
+          const t = findWaitingTable(r.carry.recipe);
+          if (t >= 0) { r.tIdx = t; const p = staffTableStand(t); staffSetPath(r, p.x, p.z); r.task = 'serve'; return; }
+          const si = findEmptySlot();
+          if (si >= 0) { r.sIdx = si; const p = staffSlotStand(si); staffSetPath(r, p.x, p.z); r.task = 'stow'; return; }
+          return; // 자리도 손님도 없으면 들고 대기
+        }
+        r.carry = null;
+      }
+      // 1) 주문 받기
+      const ot = findOrderingTable();
+      if (ot >= 0) { r.tIdx = ot; const p = staffTableStand(ot); staffSetPath(r, p.x, p.z); r.task = 'takeOrder'; return; }
+      // 2) 카운터 자리에 놓인 완성 요리 → 기다리는 손님
+      const si = findSlotWith(function (it) { return D.ITEMS[it.id] && D.ITEMS[it.id].kind === 'dish' && findWaitingTable(it.recipe) >= 0; });
+      if (si >= 0) { r.sIdx = si; const p = staffSlotStand(si); staffSetPath(r, p.x, p.z); r.task = 'pickSlot'; return; }
+      // 3) 화구에 딱 맞게 익은 요리 + 접시 더미에 접시가 있으면 → 접시 집어 담아 서빙
+      const rb = findReadyBurner(null);
+      if (rb >= 0 && S.plates > 0 && findWaitingTable(R.burners[rb].recipeId) >= 0) {
+        r.bIdx = rb; const p = staffPlatesStand(); staffSetPath(r, p.x, p.z); r.task = 'getPlate'; return;
+      }
+      // 4) 빈 접시 치우기
+      const dtb = findDirtyTable();
+      if (dtb >= 0) { r.tIdx = dtb; const p = staffTableStand(dtb); staffSetPath(r, p.x, p.z); r.task = 'pickDirty'; return; }
+      // 5) 집으로
+      if (Math.hypot(r.home.x - r.x, r.home.z - r.z) > 0.35) { staffSetPath(r, r.home.x, r.home.z); r.task = 'rest'; }
+      return;
+    }
+    // 이동형 작업 공통: 도착하면 실행
+    const arrived = staffWalk(r, dt, 2.85);
+    if (!arrived) return;
+    if (r.task === 'takeOrder') {
+      const T = R.tables[r.tIdx];
+      if (T && T.state === 'ordering') takeOrder(r.tIdx);
+      r.task = 'idle'; r.thinkT = 0.15;
+    } else if (r.task === 'serve') {
+      const T = R.tables[r.tIdx];
+      if (T && T.state === 'waiting' && r.carry && T.order === r.carry.recipe) { serve(r.tIdx, r.carry); r.carry = null; }
+      r.task = 'idle'; r.thinkT = 0.15;
+    } else if (r.task === 'stow') {
+      if (!R.slots[r.sIdx] && r.carry) { R.slots[r.sIdx] = r.carry; world.setCounterSlot(r.sIdx, r.carry); r.carry = null; }
+      r.task = 'idle'; r.thinkT = 0.15;
+    } else if (r.task === 'pickSlot') {
+      const it = R.slots[r.sIdx];
+      if (it && D.ITEMS[it.id] && D.ITEMS[it.id].kind === 'dish') { r.carry = it; R.slots[r.sIdx] = null; world.setCounterSlot(r.sIdx, null); sfx('pick'); }
+      r.task = 'idle'; r.thinkT = 0;
+    } else if (r.task === 'deliverDirty') {
+      R.sinkDirty = Math.min(8, R.sinkDirty + 1); world.setSinkDirty(R.sinkDirty); r.carry = null; sfx('clink');
+      r.task = 'idle'; r.thinkT = 0.15;
+    } else if (r.task === 'returnPlate') {
+      if (S.plates < S.plateTotal) { S.plates++; world.setPlateStack(S.plates); sfx('clink'); }
+      r.carry = null; r.task = 'idle'; r.thinkT = 0.15;
+    } else if (r.task === 'getPlate') {
+      if (S.plates > 0) {
+        S.plates--; world.setPlateStack(S.plates); r.carry = { id: 'plate' };
+        const p = staffBurnerStand(r.bIdx); staffSetPath(r, p.x, p.z); r.task = 'toBurner';
+      } else { r.task = 'idle'; r.thinkT = 0.3; }
+    } else if (r.task === 'toBurner') {
+      const B = R.burners[r.bIdx];
+      const q = B && B.phase === 'cook' ? D.qualityFromProgress(B.progress) : null;
+      if (B && B.phase === 'cook' && (q === 'perfect' || q === 'good')) {
+        r.carry = { id: 'dish_' + B.recipeId, recipe: B.recipeId, quality: q };
+        world.floatText(q === 'perfect' ? '✨ 딱 좋음!' : '👌 약간 바삭', world.burnerPos(r.bIdx).x, 1.6, world.burnerPos(r.bIdx).z + 0.25, '#ffd27a');
+        B.contents = []; B.phase = 'empty'; B.recipeId = null; B.progress = 0; B.missing = ''; B.warnT = 0;
+        sfx('plate');
+        r.task = 'idle'; r.thinkT = 0;
+      } else if (r.carry && r.carry.id === 'plate') {
+        const p = staffPlatesStand(); staffSetPath(r, p.x, p.z); r.task = 'returnPlate';
+      } else { r.task = 'idle'; r.thinkT = 0.15; }
+    } else if (r.task === 'pickDirty') {
+      const T = R.tables[r.tIdx];
+      if (T && T.state === 'dirty' && T.dirtyOnTable) {
+        T.dirtyOnTable = false; T.state = 'idle'; T.dish = null; T._dishKey = '';
+        world.setTableDish(r.tIdx, null); r.carry = { id: 'dirty_plate' };
+        sfx('clink'); R.orderDirty = true;
+      }
+      r.task = 'idle'; r.thinkT = 0.15;
+    } else { r.task = 'idle'; r.thinkT = 0.2; }
+  }
+
+  function washerStep(r, dt) {
+    if (r.task === 'rest') {
+      if (staffWalk(r, dt, 2.5)) { r.task = 'idle'; r.thinkT = 0.35; }
+      return;
+    }
+    if (r.task === 'wash') {
+      r.timer -= dt;
+      if (r.timer <= 0) {
+        R.sinkDirty = Math.max(0, R.sinkDirty - 1); world.setSinkDirty(R.sinkDirty);
+        r.carry = { id: 'plate' }; sfx('clink');
+        const p = staffPlatesStand(); staffSetPath(r, p.x, p.z); r.task = 'toStack';
+      }
+      return;
+    }
+    if (r.task === 'idle') {
+      r.thinkT -= dt;
+      if (r.thinkT > 0) return;
+      r.thinkT = 0.3;
+      if (r.carry) {
+        if (r.carry.id === 'dirty_plate') { const p = staffSinkStand(); staffSetPath(r, p.x, p.z); r.task = 'toSink'; return; }
+        if (r.carry.id === 'plate') { const p = staffPlatesStand(); staffSetPath(r, p.x, p.z); r.task = 'toStack'; return; }
+        r.carry = null;
+      }
+      // 1) 개수대에 쌓인 빈 접시부터 설거지
+      if (R.sinkDirty > 0) { const p = staffSinkStand(); staffSetPath(r, p.x, p.z); r.task = 'toWash'; return; }
+      // 2) 테이블 위 빈 접시 수거
+      const dtb = findDirtyTable();
+      if (dtb >= 0) { r.tIdx = dtb; const p = staffTableStand(dtb); staffSetPath(r, p.x, p.z); r.task = 'pickDirty'; return; }
+      // 3) 카운터 자리에 놓인 빈 접시 수거
+      const si = findSlotWith(function (it) { return it.id === 'dirty_plate'; });
+      if (si >= 0) { r.sIdx = si; const p = staffSlotStand(si); staffSetPath(r, p.x, p.z); r.task = 'pickSlotDirty'; return; }
+      if (Math.hypot(r.home.x - r.x, r.home.z - r.z) > 0.35) { staffSetPath(r, r.home.x, r.home.z); r.task = 'rest'; }
+      return;
+    }
+    const arrived = staffWalk(r, dt, 2.85);
+    if (!arrived) return;
+    if (r.task === 'toSink') {
+      R.sinkDirty = Math.min(8, R.sinkDirty + 1); world.setSinkDirty(R.sinkDirty); r.carry = null; sfx('plop');
+      r.task = 'idle'; r.thinkT = 0.1;
+    } else if (r.task === 'toWash') {
+      r.task = 'wash'; r.timer = 1.5; sfx('wash');
+      world.floatText('💧 설거지 중…', world.sinkPos.x, 1.45, world.sinkPos.z + 0.42, '#bfe8ff');
+    } else if (r.task === 'toStack') {
+      if (r.carry && r.carry.id === 'plate' && S.plates < S.plateTotal) {
+        S.plates++; world.setPlateStack(S.plates); sfx('clink');
+        world.floatText('🍽️ 접시 +1', world.platesPos.x, 1.25, world.platesPos.z + 0.3, '#bfe8ff');
+      }
+      r.carry = null; r.task = 'idle'; r.thinkT = 0.15;
+    } else if (r.task === 'pickDirty') {
+      const T = R.tables[r.tIdx];
+      if (T && T.state === 'dirty' && T.dirtyOnTable) {
+        T.dirtyOnTable = false; T.state = 'idle'; T.dish = null; T._dishKey = '';
+        world.setTableDish(r.tIdx, null); r.carry = { id: 'dirty_plate' };
+        sfx('clink'); R.orderDirty = true;
+      }
+      r.task = 'idle'; r.thinkT = 0.1;
+    } else if (r.task === 'pickSlotDirty') {
+      const it = R.slots[r.sIdx];
+      if (it && it.id === 'dirty_plate') { r.carry = it; R.slots[r.sIdx] = null; world.setCounterSlot(r.sIdx, null); sfx('pick'); }
+      r.task = 'idle'; r.thinkT = 0.1;
+    } else { r.task = 'idle'; r.thinkT = 0.2; }
+  }
+
+  function updateStaff(dt) {
+    if (TUT.active || !R.staffRt) return;
+    ['server', 'washer'].forEach(function (role) {
+      const r = R.staffRt[role];
+      if (!r) return;
+      const hired = S.stage >= 2 && S.staff && S.staff[role];
+      if (!hired) { if (r.obj) { try { r.obj.dispose(); } catch (e) {} r.obj = null; } return; }
+      const obj = staffObj(role);
+      r.moving = false;
+      if (role === 'server') serverStep(r, dt); else washerStep(r, dt);
+      if (obj) { obj.setPose(r.x, r.z, r.yaw, r.moving, r.carry); obj.update(dt); }
+    });
+  }
+  function hireStaff(role, remote) {
+    const def = D.STAFF && D.STAFF[role];
+    if (!def) return;
+    if (MULTI.active && !MULTI.host && !remote) { sendIntent('hireStaff', 0, { role: role }); return; }
+    if (S.stage < (def.unlockStage || 2)) { sfx('error'); return; }
+    if (S.staff[role]) return;
+    S.staff[role] = true;
+    const r = R.staffRt && R.staffRt[role];
+    if (r) { r.task = 'idle'; r.carry = null; r.path = []; r.thinkT = 0; }
+    staffObj(role);
+    sfx('upgrade'); saveSoon();
+    if (R.modal === 'shop') renderShop();
+  }
+  function fireStaff(role, remote) {
+    if (!D.STAFF || !D.STAFF[role]) return;
+    if (MULTI.active && !MULTI.host && !remote) { sendIntent('fireStaff', 0, { role: role }); return; }
+    if (!S.staff[role]) return;
+    S.staff[role] = false;
+    const r = R.staffRt && R.staffRt[role];
+    if (r) { r.carry = null; r.path = []; r.task = 'idle'; if (r.obj) { try { r.obj.dispose(); } catch (e) {} r.obj = null; } }
+    sfx('whoosh'); saveSoon();
+    if (R.modal === 'shop') renderShop();
+  }
+  function buyPlate(remote) {
+    if (MULTI.active && !MULTI.host && !remote) { sendIntent('buyPlate'); return; }
+    const baseP = stageDef().plates || 4;
+    if (S.plateTotal >= baseP || S.money < D.PLATE_BUY_PRICE) { sfx('error'); return; }
+    S.money -= D.PLATE_BUY_PRICE; S.plateTotal++; S.plates = Math.min(S.plateTotal, S.plates + 1);
+    world.setPlateStack(S.plates);
+    sfx('clink'); sfx('cash'); pulseMoney(); saveSoon();
+    if (R.modal === 'shop') renderShop();
+  }
+  function setShopName(nm) {
+    const clean = normalizeShopName(nm);
+    const changed = clean !== S.shopName;
+    S.shopName = clean;
+    if (world && world.setShopName) world.setShopName(clean);
+    saveNow();
+    if (changed) sfx('put');
+    if (R.modal === 'shop') renderShop();
+  }
+
+  /* =====================================================
      HUD
      ===================================================== */
   let hudT = 0;
@@ -874,6 +1383,10 @@
     setText($('satVal'), (S.sat / 20).toFixed(1));
     const sf = $('satFill'); if (sf) { const v = Math.round(S.sat) + '%'; if (sf.__w !== v) { sf.__w = v; sf.style.width = v; } }
     setText($('stagePill'), S.stage + '단계 · ' + stageDef().name);
+    // v1.1.1: 청결 칩
+    setText($('cleanVal'), Math.round(S.clean) + '');
+    const clp = $('cleanPill');
+    if (clp) { const low = S.clean < 50; if (clp.__low !== low) { clp.__low = low; clp.classList.toggle('low', low); } }
     // 영업 시계 칩 (DAY N · HH:MM + 해/노을/달 아이콘)
     setText($('clockTxt'), 'DAY ' + S.day + ' · ' + fmtClock(S.clock));
     setText($('clockIc'), clockIcon(S.clock));
@@ -889,8 +1402,9 @@
       const q = R.held.quality ? ' ' + D.QUALITY[R.held.quality].icon + ' ' + D.QUALITY[R.held.quality].name : '';
       setHTML(hp, '<span class="hp-ic">' + def.icon + '</span><b>' + def.name + '</b><span class="hp-q">' + q + '</span>');
       hp.classList.remove('off');
-      const db = $('btnDrop'); if (db) db.classList.remove('off');
-    } else { hp.classList.add('off'); const db = $('btnDrop'); if (db) db.classList.add('off'); }
+    } else { hp.classList.add('off'); }
+    // v1.1.1: 상황별 '떨어뜨리기' 버튼 (플로팅 쓰레기 버튼은 없음)
+    const fd = $('btnFloorDrop'); if (fd) fd.classList.toggle('off', !R.floorDrop);
     updateActionUI();
     // (v1.0.1) 일반 모드의 아래 안내 바는 없습니다 — 단계별 안내는 오직 튜토리얼 모드의 상단 목표 칩·3D 비컨으로만
     // 개발자 칩
@@ -904,16 +1418,19 @@
     // 주문 스트립
     if (hudT > 0.12) {
       hudT = 0;
-      let html = '';
+      let html = '', ocN = 0;
       for (let t = 0; t < stageDef().tables; t++) {
         const T = R.tables[t];
         if (!T.order || (T.state !== 'ordering' && T.state !== 'waiting')) continue;
+        ocN++;
         const rec = D.recipeById(T.order);
         const p = Math.max(0, Math.min(1, T.patience));
         const col = p > 0.5 ? '#4fc27f' : (p > 0.25 ? '#f0a83c' : '#e2533f');
         html += '<div class="oc ' + T.state + '"><span class="oc-tb">' + (t + 1) + '</span><span class="oc-ic">' + rec.icon + '</span><span class="oc-bar"><i style="width:' + Math.round(p * 100) + '%;background:' + col + '"></i></span>' + (T.state === 'ordering' ? '<span class="oc-ex">!</span>' : '') + '</div>';
       }
-      setHTML($('orderStrip'), html);
+      const osEl = $('orderStrip');
+      if (osEl && osEl.dataset.n !== String(ocN)) osEl.dataset.n = String(ocN);
+      setHTML(osEl, html);
     }
   }
 
@@ -976,9 +1493,12 @@
     let h = '<div class="tabs">' +
       '<button class="tab' + (R.shopTab === 'stage' ? ' on' : '') + '" data-act="tab" data-tab="stage">🏪 확장</button>' +
       '<button class="tab' + (R.shopTab === 'up' ? ' on' : '') + '" data-act="tab" data-tab="up">⬆️ 업그레이드</button>' +
-      '<button class="tab' + (R.shopTab === 'book' ? ' on' : '') + '" data-act="tab" data-tab="book">📖 레시피 도감</button>' +
+      '<button class="tab' + (R.shopTab === 'staff' ? ' on' : '') + '" data-act="tab" data-tab="staff">🧑‍🍳 직원</button>' +
+      '<button class="tab' + (R.shopTab === 'book' ? ' on' : '') + '" data-act="tab" data-tab="book">📖 도감</button>' +
       '</div>';
     h += '<div class="shop-money">보유 자금 <b>' + money(S.money) + '</b><span>지금까지 <b>' + S.served + '</b>접시 서빙</span></div>';
+    // v1.1.1: 가게 이름 (바깥 간판 · 영업 마감 모달에 바로 반영)
+    h += '<div class="shop-name-row"><label for="shopNameInp">🏷️ 가게 이름</label><input id="shopNameInp" class="sn-inp" type="text" maxlength="' + (D.SHOP_NAME_MAX || 16) + '" value="' + esc(S.shopName) + '" placeholder="저사양 키친"><span class="sn-cnt" id="shopNameCnt">' + S.shopName.length + '/' + (D.SHOP_NAME_MAX || 16) + '</span><button class="btn sm" data-act="saveShopName">저장</button></div>';
     h += '<div class="shop-close-row"><button class="btn sm" data-act="closeDay">🌙 오늘 영업 마감</button><span>정산 후 DAY ' + (S.day + 1) + ' · 00:00 으로</span></div>';
     if (R.shopTab === 'stage') {
       if (R.celebrate) h += '<div class="celebrate">🎉 ' + S.stage + '단계 <b>' + st.name + '</b> 확장 완료!<small>' + st.desc + '</small></div>';
@@ -1003,7 +1523,24 @@
           '<button class="btn sm' + (can ? ' primary' : '') + '" data-act="buyUp" data-id="' + u.id + '" ' + (maxed || !can ? 'disabled' : '') + '>' + (maxed ? '최대' : '₩' + fmt(price)) + '</button></div>';
       });
       h += '<div class="shop-note">💡 팁은 <b>딱 좋음</b>으로 빠르게 서빙하면 받아요. 3단계 확장과 인테리어로 팁 보너스가 올라가요.</div>';
-    } else {
+      // v1.1.1: 접시 관리 (깨진 접시를 새 접시 ₩500 으로 채우기 — 단계 최대 4/6/8장)
+      const baseP = stageDef().plates || 4, canPlate = S.plateTotal < baseP && S.money >= D.PLATE_BUY_PRICE;
+      h += '<div class="plate-card"><div class="pc-main"><div class="pc-name">🍽️ 접시 관리 <span class="pc-count">' + S.plates + ' / ' + S.plateTotal + '장</span></div>' +
+        '<div class="pc-desc">접시 더미 ' + S.plates + '장 · 총 보유 ' + S.plateTotal + '장 (이 단계 최대 ' + baseP + '장) — 바닥에 떨어뜨리면 깨져요</div></div>' +
+        '<button class="btn sm' + (canPlate ? ' primary' : '') + '" data-act="buyPlate"' + (canPlate ? '' : ' disabled') + '>' + (S.plateTotal >= baseP ? '최대' : '새 접시 ₩' + fmt(D.PLATE_BUY_PRICE)) + '</button></div>';
+    } else if (R.shopTab === 'staff') {
+      if (S.stage < 2) h += '<div class="staff-lock">🔒 <b>아르바이트</b>는 <b>2단계 · 동네 단골 식당</b> 확장 후 고용할 수 있어요.<br>서빙 알바와 설거지 알바를 따로 고용/해고하며, 하루 급여는 🌙 영업 마감 정산에서 차감돼요.</div>';
+      Object.keys(D.STAFF).forEach(function (k) {
+        const sf = D.STAFF[k], on = !!(S.staff && S.staff[k]), canHire = S.stage >= (sf.unlockStage || 2);
+        h += '<div class="staff-card' + (on ? ' hired' : '') + '"><div class="st-ic">' + sf.icon + '</div><div class="st-main">' +
+          '<div class="st-name">' + sf.name + '<span class="st-wage">하루 ₩' + fmt(sf.wage) + '</span>' + (on ? '<span class="st-tag">근무 중</span>' : '') + '</div>' +
+          '<div class="st-desc">' + sf.desc + '</div></div>' +
+          (on ? '<button class="btn sm danger" data-act="fireStaff" data-role="' + k + '">해고</button>'
+              : '<button class="btn sm' + (canHire ? ' primary' : '') + '" data-act="hireStaff" data-role="' + k + '"' + (canHire ? '' : ' disabled') + '>' + (canHire ? '고용' : '🔒 2단계') + '</button>') +
+          '</div>';
+      });
+      h += '<div class="shop-note">💼 지금 고용 급여 합계: <b>₩' + fmt(staffWages()) + ' / 하루</b> — 🌙 영업 마감 정산에서 차감돼요.' + (S.stage >= 2 ? '' : ' (아직 2단계 전이라 고용할 수 없어요)') + '</div>';
+    } else if (R.shopTab === 'book') {
       D.RECIPES.forEach(function (r) {
         const on = !recipeLocked(r);
         h += '<div class="rc-card' + (on ? '' : ' locked') + '"><div class="rc-head"><span class="rc-ic">' + r.icon + '</span>' +
@@ -1044,6 +1581,8 @@
       '<button class="btn sm" data-act="dev" data-dev="cleandirty">빈 접시 초기화</button>' +
       '<button class="btn sm" data-act="dev" data-dev="time2">시간 +2시간</button>' +
       '<button class="btn sm" data-act="dev" data-dev="toggledn">밤/낮 전환</button>' +
+      '<button class="btn sm" data-act="dev" data-dev="plate">접시 +1</button>' +
+      '<button class="btn sm" data-act="dev" data-dev="dirty">더러운 접시 1개</button>' +
       '</div><p class="p-dim">닫고 게임으로 돌아가면 DEV 칩이 표시됩니다.</p>';
   }
 
@@ -1058,7 +1597,9 @@
       '<ol><li><b>🧊 냉장고</b>에서 재료 꺼내기 (계란 · 대파 · 밥)</li>' +
       '<li><b>🔪 도마</b>에서 대파 썰기 (네 번 톡톡톡)</li>' +
       '<li><b>🔥 화구</b>에 재료 올리기 → 링이 <b>초록(딱 좋음!)</b>일 때 <b>🍽️ 접시에 담기</b> (너무 오래 두면 탄!)</li>' +
-      '<li><b>📝 주문 받기 → 🙋 서빙하기</b> → <b>🧽 빈 접시 치우기 → 🚰 개수대 설거지</b>까지 하면 영업 완료</li></ol></div>' +
+      '<li><b>📝 주문 받기 → 🙋 서빙하기</b> → <b>🧽 빈 접시 치우기 → 🚰 개수대 설거지 → 🍽️ 접시 더미에 내려놓기</b>까지 하면 영업 완료</li>' +
+      '<li><b>🍽️ 접시</b>는 단계별 4/6/8장 — 바닥에 <b>떨어뜨리면 깨져요</b>. <b>🗑 쓰레기통</b>엔 재료·탄 요리만, <b>🧹 대걸레</b>로 얼룩을 닦아 <b>청결</b>을 지켜요.</li>' +
+      '<li>완성 요리는 <b>카운터(분리벽) 위</b>에 잠시 내려놓고 다시 집을 수 있어요. <b>🧑‍🍳 아르바이트</b>는 2단계부터 🏪 관리 → 직원 탭에서!</li></ol></div>' +
       '<div class="help-tip">💡 토스트 알림은 없어요. 상태는 화면의 칩 · 말풍선 · 진행 링으로만 보여요. 처음이라면 타이틀의 🎓 튜토리얼부터!</div>';
   }
 
@@ -1098,14 +1639,20 @@
   function openDayClose() {
     if (TUT.active || R.modal === 'dayClose') return;
     if (MULTI.active && !MULTI.host) { sendIntent('nextDay'); return; }
+    S.dailyWages = staffWages();
     openModal('dayClose');
     sfx('bell');
   }
   function nextDay(remote) {
     if (TUT.active) return;
     if (MULTI.active && !MULTI.host && !remote) { sendIntent('nextDay'); return; }
+    // v1.1.1: 아르바이트 하루 급여는 영업 마감 정산에서 차감
+    const wages = S.dailyWages || staffWages();
+    if (wages > 0) S.money = Math.max(0, S.money - wages);
+    S.dailyWages = 0;
     S.day += 1; S.clock = 0; // DAY N+1 · 00:00 부터 24시간 영업 다시 시작
     S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    S.plates = S.plateTotal; S.clean = 100; // 새 날: 모든 접시를 깨끗이 씻어 더미에 채워 둔다
     R.modal = null; R.modalArg = null; R.confirmReset = false; R.celebrate = false;
     modalEl.classList.add('hidden');
     world.buildStage(S.stage, S.up);
@@ -1120,13 +1667,15 @@
     updateHUD(0);
   }
   function renderDayClose() {
-    panelTitle.textContent = '🌙 DAY ' + S.day + ' 영업 마감';
+    const wages = S.dailyWages || staffWages();
+    panelTitle.textContent = '🌙 ' + S.shopName + ' · DAY ' + S.day + ' 영업 마감';
     const rating = (S.sat / 20).toFixed(1);
+    const net = S.dailyRevenue + S.dailyTips - wages;
     panelBody.innerHTML =
       '<div class="td-wrap">' +
       '<div class="td-hero">🌙</div>' +
       '<div class="td-main">' +
-      '<h2>DAY ' + S.day + ' 영업 마감!</h2>' +
+      '<h2>' + esc(S.shopName) + ' · DAY ' + S.day + ' 영업 마감!</h2>' +
       '<p>오늘 하루도 수고했어요. 정산하고 내일을 맞이해요.</p>' +
       '<div class="dc-stats">' +
       '<div class="dc-stat"><small>오늘 서빙</small><b>' + S.dailyServed + '접시</b></div>' +
@@ -1134,7 +1683,8 @@
       '<div class="dc-stat"><small>받은 팁</small><b>₩' + fmt(S.dailyTips) + '</b></div>' +
       '<div class="dc-stat"><small>현재 평점</small><b>★ ' + rating + '</b></div>' +
       '</div>' +
-      '<div class="td-note">💡 내일은 <b>DAY ' + (S.day + 1) + ' · 00:00</b>부터 다시 문을 열어요. 오늘의 서빙·매출·팁 기록은 새 날에 다시 0으로 시작해요.</div>' +
+      '<div class="dc-wages">💼 직원 급여 <b>-₩' + fmt(wages) + '</b>' + (wages > 0 ? ' (' + wageDetail() + ')' : ' · 아르바이트 없음') + ' → 오늘 순이익 <b class="net">₩' + fmt(Math.max(0, net)) + '</b> <small>(다음 날 시작 시 자금에서 차감)</small></div>' +
+      '<div class="td-note">💡 내일은 <b>DAY ' + (S.day + 1) + ' · 00:00</b>부터 다시 문을 열어요. 오늘의 서빙·매출·팁 기록은 새 날에 다시 0으로 시작하고, 접시는 모두 깨끗이 씻겨 더미로 돌아와요.</div>' +
       '</div></div>' +
       '<div class="td-btns"><button class="btn primary big" data-act="nextDay">🌅 다음 날 시작 · DAY ' + (S.day + 1) + ' · 00:00</button></div>';
   }
@@ -1186,11 +1736,15 @@
 
   function resetStateDefaults() {
     S.money = 0; S.stage = 1; S.up = { speed: 0, interior: 0 }; S.served = 0; S.sat = 70;
-    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0; S.dailyWages = 0;
+    S.shopName = D.SHOP_NAME_DEFAULT || '저사양 키친';
+    S.plates = 4; S.plateTotal = 4; S.clean = 100; S.staff = { server: false, washer: false };
     hasSave = false; localSavedAt = 0;
+    if (world && world.setShopName) world.setShopName(S.shopName);
   }
   function rebuildWorldFromState() {
     R.firstOrder = S.served === 0;
+    if (world.setShopName) world.setShopName(S.shopName);
     world.buildStage(S.stage, S.up);
     initRuntime();
     R.held = null; R.washT = 0; R.washBackup = null;
@@ -1492,7 +2046,10 @@
     if (local) { applyRemoteState(local, true); MULTI.msg = ''; return; }
     // 새 방: 1단계 새 식당 (내 1인 저장은 건드리지 않음)
     S.money = 0; S.stage = 1; S.up = { speed: 0, interior: 0 }; S.served = 0; S.sat = 70;
-    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0; S.dailyWages = 0;
+    S.shopName = D.SHOP_NAME_DEFAULT || '저사양 키친';
+    S.plates = 4; S.plateTotal = 4; S.clean = 100; S.staff = { server: false, washer: false };
+    if (world && world.setShopName) world.setShopName(S.shopName);
     R.firstOrder = true;
     world.buildStage(1, S.up); initRuntime(); R.held = null; R.washT = 0; R.washBackup = null;
     if (world.setTimeOfDay) world.setTimeOfDay(S.clock, true);
@@ -1603,10 +2160,13 @@
     Object.keys(MULTI.helds).forEach(function (u) { helds[u] = MULTI.helds[u] || null; });
     if (MULTI.net) helds[MULTI.net.uid] = R.held ? JSON.parse(JSON.stringify(R.held)) : null;
     return {
-      S: { money: S.money, stage: S.stage, up: { speed: S.up.speed, interior: S.up.interior }, served: S.served, sat: +S.sat.toFixed(1), day: S.day, clock: +S.clock.toFixed(1), dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips },
+      S: { money: S.money, stage: S.stage, up: { speed: S.up.speed, interior: S.up.interior }, served: S.served, sat: +S.sat.toFixed(1), day: S.day, clock: +S.clock.toFixed(1), dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips,
+        dailyWages: S.dailyWages | 0, shopName: S.shopName, plates: S.plates | 0, plateTotal: S.plateTotal | 0, clean: +S.clean.toFixed(1), staff: { server: !!S.staff.server, washer: !!S.staff.washer } },
       burners: R.burners.map(function (b) { return { c: b.contents.slice(), ph: b.phase, rid: b.recipeId, pr: +b.progress.toFixed(3), cw: b.cookware, ms: b.missing }; }),
       board: { i: R.board.item, ch: R.board.chops },
       tables: tables,
+      slots: R.slots.map(function (x) { return x ? JSON.parse(JSON.stringify(x)) : null; }),
+      sinkDirty: R.sinkDirty | 0,
       spawnT: +R.spawnT.toFixed(2), firstOrder: R.firstOrder ? 1 : 0, helds: helds
     };
   }
@@ -1629,7 +2189,15 @@
     S.dailyServed = Math.max(0, s.dailyServed | 0); S.dailyRevenue = Math.max(0, s.dailyRevenue | 0); S.dailyTips = Math.max(0, s.dailyTips | 0);
     S.stage = (s.stage === 2 || s.stage === 3) ? s.stage : 1;
     if (s.up) { S.up.speed = s.up.speed | 0; S.up.interior = s.up.interior | 0; }
-    if (stageChanged) { world.buildStage(S.stage, S.up); for (let t = 0; t < 6; t++) R.tables[t]._dishKey = ''; }
+    if (s.shopName && s.shopName !== S.shopName) { S.shopName = normalizeShopName(s.shopName); if (world.setShopName) world.setShopName(S.shopName); }
+    if (s.plates != null) S.plates = clamp(s.plates | 0, 0, 10);
+    if (s.plateTotal != null) S.plateTotal = clamp(s.plateTotal | 0, 0, 10);
+    if (s.clean != null) S.clean = clamp(+s.clean || 0, 0, 100);
+    if (s.dailyWages != null) S.dailyWages = Math.max(0, s.dailyWages | 0);
+    if (s.staff) S.staff = { server: !!s.staff.server, washer: !!s.staff.washer };
+    if (snap.slots) { for (let i = 0; i < 6; i++) { const it = snap.slots[i] || null; const cur = R.slots[i]; if (JSON.stringify(cur) !== JSON.stringify(it)) { R.slots[i] = it ? Object.assign({}, it) : null; world.setCounterSlot(i, R.slots[i]); } } }
+    if (snap.sinkDirty != null && (snap.sinkDirty | 0) !== R.sinkDirty) { R.sinkDirty = clamp(snap.sinkDirty | 0, 0, 8); world.setSinkDirty(R.sinkDirty); }
+    if (stageChanged) { world.buildStage(S.stage, S.up); for (let t = 0; t < 6; t++) R.tables[t]._dishKey = ''; for (let i = 0; i < 6; i++) world.setCounterSlot(i, R.slots[i]); world.setSinkDirty(R.sinkDirty); world.setPlateStack(S.plates); staffRebuildAfterStageChange(); }
     R.spawnT = snap.spawnT != null ? +snap.spawnT : R.spawnT;
     R.firstOrder = !!snap.firstOrder;
     if (snap.burners) for (let i = 0; i < 3; i++) {
@@ -1709,11 +2277,13 @@
     chef.setTarget(+msg.x || 0, +msg.z || 0, +msg.yaw || 0, !!msg.m, msg.held || null);
   }
 
-  function sendIntent(a, idx) {
+  function sendIntent(a, idx, extra) {
     if (!MULTI.active || !MULTI.net || MULTI.host) return;
     const id = ++MULTI.intentSeq;
     MULTI.awaitAckId = id;
-    MULTI.net.sendIntent({ id: id, a: a, i: idx | 0, held: R.held ? Object.assign({}, R.held) : null });
+    const it = { id: id, a: a, i: idx | 0, held: R.held ? Object.assign({}, R.held) : null };
+    if (extra) Object.keys(extra).forEach(function (k) { it[k] = extra[k]; });
+    MULTI.net.sendIntent(it);
     const btn = $('btnAct'); if (btn) { btn.classList.remove('nope'); void btn.offsetWidth; }
   }
 
@@ -1731,6 +2301,14 @@
       } else if (it.a === 'buyStage') { buyStage(false, true); }
       else if (it.a === 'buyUp') { buyUpgrade(it.id, true); }
       else if (it.a === 'nextDay') { nextDay(true); }
+      else if (it.a === 'slot') { const a = slotAction(it.i | 0); if (a && a.ok) a.run(); }
+      else if (it.a === 'plates') { const a = platesAction(); if (a && a.ok) a.run(); }
+      else if (it.a === 'trash') { trashHeld(); }
+      else if (it.a === 'floorDrop') { doFloorDrop(true, it.x, it.z); }
+      else if (it.a === 'shopName') { setShopName(it.name); }
+      else if (it.a === 'buyPlate') { buyPlate(true); }
+      else if (it.a === 'hireStaff') { hireStaff(it.role, true); }
+      else if (it.a === 'fireStaff') { fireStaff(it.role, true); }
     } catch (e) {}
     MULTI.helds[from] = R.held ? Object.assign({}, R.held) : null;
     R.held = myHeld;
@@ -1759,7 +2337,12 @@
   }
 
   function autoNextDay() {
+    const wages = S.dailyWages || staffWages();
+    if (wages > 0) S.money = Math.max(0, S.money - wages);
+    S.dailyWages = 0;
+    const keepPlates = S.plateTotal, keepClean = 100;
     S.day += 1; S.clock = 0; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    S.plates = keepPlates; S.clean = keepClean;
     world.buildStage(S.stage, S.up);
     initRuntime();
     R.held = null; R.washT = 0; R.washBackup = null;
@@ -1790,6 +2373,9 @@
       S.money -= next.price;
     }
     S.stage = next.n;
+    // v1.1.1: 새 단계 접시 최대치(4 → 6 → 8)로 접시 전부를 깨끗한 더미로 채운다
+    S.plateTotal = next.plates || Math.max(S.plateTotal, 4);
+    S.plates = S.plateTotal;
     world.buildStage(S.stage, S.up);
     initRuntime();
     R.held = null;
@@ -1807,6 +2393,12 @@
     if (S.money < price) { sfx('error'); return; }
     S.money -= price; S.up[id] = lv + 1;
     world.buildStage(S.stage, S.up);
+    // v1.1.1: buildStage 가 동적 오브젝트를 새로 만들었으니 화면 상태(접시 더미·카운터 자리·얼룩·직원)를 다시 붙인다
+    for (let i = 0; i < 6; i++) world.setCounterSlot(i, R.slots[i]);
+    world.setPlateStack(S.plates);
+    world.setSinkDirty(R.sinkDirty);
+    R.messes.forEach(function (m) { m.id = world.addMess(m.x, m.z, m.kind === 'food' ? 'shards_food' : 'shards_only', m.recipe); });
+    staffRebuildAfterStageChange();
     // 테이블 상태 유지: 가구만 다시 만들고 런타임은 그대로 (빈 접시 표시만 복원)
     for (let t = 0; t < 6; t++) { if (R.tables[t].dirtyOnTable && R.tables[t].state === 'dirty') world.setTableDish(t, { id: 'dirty_plate' }); else if (R.tables[t].dish) world.setTableDish(t, R.tables[t].dish); }
     sfx('upgrade'); pulseMoney(); saveNow(); if (R.modal === 'shop') renderShop(); flash();
@@ -1816,7 +2408,10 @@
     if (MULTI.active) return; // 멀티 방에서는 방장만 방을 새로 시작할 수 있고, 저장 초기화는 막아 둔다
     try { localStorage.removeItem(currentSaveKey()); } catch (e) {}
     S.money = 0; S.stage = 1; S.up = { speed: 0, interior: 0 }; S.served = 0; S.sat = 70;
-    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0; S.dailyWages = 0;
+    S.shopName = D.SHOP_NAME_DEFAULT || '저사양 키친';
+    S.plates = 4; S.plateTotal = 4; S.clean = 100; S.staff = { server: false, washer: false };
+    if (world && world.setShopName) world.setShopName(S.shopName);
     hasSave = false; R.firstOrder = true;
     world.buildStage(1, S.up);
     initRuntime();
@@ -1839,6 +2434,8 @@
       if (R.held && R.held.id === 'dirty_plate') R.held = null;
       R.orderDirty = true;
     }
+    else if (what === 'plate') { S.plateTotal = Math.min(10, S.plateTotal + 1); S.plates = Math.min(S.plateTotal, S.plates + 1); world.setPlateStack(S.plates); }
+    else if (what === 'dirty') { R.sinkDirty = Math.min(8, R.sinkDirty + 1); world.setSinkDirty(R.sinkDirty); }
     else if (what === 'time2') { if (!TUT.active) S.clock = (S.clock + 120) % 1440; }
     else if (what === 'toggledn') { if (!TUT.active) S.clock = (S.clock >= 1170 || S.clock < 300) ? 600 : 1260; } // 밤(21:00) ↔ 낮(10:00)
     if (R.modal === 'dev') renderDev();
@@ -1881,6 +2478,10 @@
     else if (act === 'tutRetry') { retryTutorial(); }
     else if (act === 'closeDay') { openDayClose(); }
     else if (act === 'nextDay') { nextDay(); }
+    else if (act === 'saveShopName') { saveShopNameFromInput(); }
+    else if (act === 'buyPlate') { buyPlate(); }
+    else if (act === 'hireStaff') { hireStaff(el.getAttribute('data-role')); }
+    else if (act === 'fireStaff') { fireStaff(el.getAttribute('data-role')); }
     else if (act === 'openAccount') { openModal('account'); }
     else if (act === 'openMulti') { openModal('multi'); }
     else if (act === 'multiFromAcct') { openModal('multi'); }
@@ -1925,10 +2526,17 @@
     else if (act === 'multiLeave') { leaveRoom(false); }
     else if (act === 'multiClose') { if (R.mode === 'play') { R.modal = null; R.modalArg = null; modalEl.classList.add('hidden'); updateFocus(); } else enterMultiPlay(); }
   }
+  function saveShopNameFromInput() {
+    const inp = $('shopNameInp');
+    const nm = normalizeShopName(inp ? inp.value : S.shopName);
+    if (MULTI.active && !MULTI.host) { sendIntent('shopName', 0, { name: nm }); return; }
+    setShopName(nm);
+  }
   function onPanelKey(e) {
     if (e.key !== 'Enter') return;
     const id = e.target && e.target.id;
-    if (id === 'acctPass' || id === 'acctUser' || id === 'acctNick') {
+    if (id === 'shopNameInp') { e.preventDefault(); saveShopNameFromInput(); }
+    else if (id === 'acctPass' || id === 'acctUser' || id === 'acctNick') {
       e.preventDefault();
       if (ACCT.tab === 'register') acctRegister(); else acctLogin();
     } else if (id === 'multiCode') {
@@ -1945,6 +2553,8 @@
     } else if (e.target && e.target.id === 'multiCode') {
       const v = String(e.target.value || '').replace(/\D/g, '').slice(0, 4);
       if (v !== e.target.value) e.target.value = v;
+    } else if (e.target && e.target.id === 'shopNameInp') {
+      const c = $('shopNameCnt'); if (c) c.textContent = String(e.target.value || '').length + '/' + (D.SHOP_NAME_MAX || 16);
     }
   }
 
@@ -1992,7 +2602,9 @@
 
   function cloneSnap() {
     return { money: S.money, stage: S.stage, up: { speed: S.up.speed, interior: S.up.interior }, served: S.served, sat: S.sat,
-      day: S.day, clock: S.clock, dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips };
+      day: S.day, clock: S.clock, dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips,
+      dailyWages: S.dailyWages, shopName: S.shopName, plates: S.plates, plateTotal: S.plateTotal, clean: S.clean,
+      staff: { server: !!S.staff.server, washer: !!S.staff.washer } };
   }
   function tutExpect() {
     switch (TUT.step) {
@@ -2083,7 +2695,8 @@
     tutUiKey = ''; tutBeaconKey = '';
     // 연습용 샌드박스 — saveNow() 가 TUT.active 동안 막히므로 실제 저장은 그대로
     S.money = 0; S.stage = 1; S.up = { speed: 0, interior: 0 }; S.served = 0; S.sat = 70;
-    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0; S.dailyWages = 0;
+    S.plates = 4; S.plateTotal = 4; S.clean = 100; S.staff = { server: false, washer: false };
     R.modal = null; R.modalArg = null; R.confirmReset = false; R.celebrate = false;
     modalEl.classList.add('hidden');
     world.buildStage(1, S.up);
@@ -2155,13 +2768,15 @@
     if (sn) {
       S.money = sn.money; S.stage = sn.stage; S.up = { speed: sn.up.speed, interior: sn.up.interior }; S.served = sn.served; S.sat = sn.sat;
       S.day = sn.day; S.clock = sn.clock; S.dailyServed = sn.dailyServed; S.dailyRevenue = sn.dailyRevenue; S.dailyTips = sn.dailyTips;
+      S.dailyWages = sn.dailyWages || 0; S.shopName = sn.shopName || S.shopName; S.plates = sn.plates; S.plateTotal = sn.plateTotal; S.clean = sn.clean;
+      S.staff = { server: !!(sn.staff && sn.staff.server), washer: !!(sn.staff && sn.staff.washer) };
     }
     TUT.active = false; TUT.done = false; TUT.step = 0; TUT.snap = null; TUT.sawDirty = false; TUT.washed = false; TUT.expect = null;
     tutUiKey = ''; tutBeaconKey = '';
     document.body.classList.remove('tut');
     const bar = $('tutBar'); if (bar) bar.classList.add('off');
     const btn = $('btnAct'); if (btn) btn.classList.remove('tut-go');
-    if (world) { world.setGuide(null); world.buildStage(S.stage, S.up); }
+    if (world) { world.setGuide(null); if (world.setShopName) world.setShopName(S.shopName); world.buildStage(S.stage, S.up); }
     R.held = null; R.washT = 0; R.washBackup = null;
     initRuntime();
     R.firstOrder = S.served === 0;
@@ -2260,11 +2875,18 @@
 
     // 버튼
     $('btnAct').addEventListener('pointerdown', function (e) { e.preventDefault(); tryInteract(); });
-    $('btnDrop').addEventListener('pointerdown', function (e) {
+    // v1.1.1: 플로팅 쓰레기 버튼 삭제 — 대신 화면 아래를 보고 있거나 상호작용 대상이 없을 때만 '떨어뜨리기'가 나타난다
+    const bfd = $('btnFloorDrop');
+    if (bfd) bfd.addEventListener('pointerdown', function (e) {
       e.preventDefault();
-      if (R.mode !== 'play' || R.modal || !R.held) return;
-      sfx('put'); world.floatText('🗑 버림', R.player.x, 1.4, R.player.z - 0.5, '#ffd9b0');
-      setHeld(null); updateFocus();
+      if (R.mode !== 'play' || R.modal || !R.floorDrop || !isBreakable(R.held)) return;
+      if (MULTI.active && !MULTI.host) {
+        const P = R.player;
+        sendIntent('floorDrop', 0, { x: +(P.x - Math.sin(P.yaw) * 0.5).toFixed(2), z: +(P.z - Math.cos(P.yaw) * 0.5).toFixed(2) });
+        return;
+      }
+      doFloorDrop(false);
+      updateFocus(); updateHUD(0);
     });
     $('btnShop').addEventListener('click', function () { if (R.modal === 'shop') closeModal(); else openModal('shop'); });
     $('btnBook').addEventListener('click', function () { if (R.modal === 'book') closeModal(); else openModal('book'); });
@@ -2343,6 +2965,9 @@
         stations: world.stations.map(function (s) { return s.id; }),
         guide: world.getGuide ? world.getGuide() : null,
         day: S.day, clock: +S.clock.toFixed(2),
+        shopName: S.shopName, plates: S.plates, plateTotal: S.plateTotal, clean: +S.clean.toFixed(1),
+        staff: { server: !!S.staff.server, washer: !!S.staff.washer }, dailyWages: S.dailyWages, floorDrop: !!R.floorDrop,
+        slots: R.slots.map(function (x) { return x ? Object.assign({}, x) : null; }), messes: R.messes.length, sinkDirty: R.sinkDirty,
         tutorial: TUT.active ? { step: TUT.step, done: TUT.done, expect: TUT.expect, sub: tutSubText(), beacon: world.getGuide ? world.getGuide() : null } : null
       };
     },
@@ -2353,6 +2978,32 @@
         dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips }, di);
     },
     dev: doDev,
+    audioLog: function () { return Object.assign({}, A.log); },
+    staff: {
+      state: function () {
+        const mk = function (role) { const r = R.staffRt && R.staffRt[role]; return r ? { x: +r.x.toFixed(2), z: +r.z.toFixed(2), task: r.task, carry: r.carry ? Object.assign({}, r.carry) : null, hasObj: !!r.obj, path: r.path.length } : null; };
+        return { hired: { server: !!S.staff.server, washer: !!S.staff.washer }, wages: staffWages(), sinkDirty: R.sinkDirty, server: mk('server'), washer: mk('washer'), count: world.staffCount ? world.staffCount() : 0 };
+      },
+      hire: hireStaff, fire: fireStaff
+    },
+    plates: function () { return { plates: S.plates, total: S.plateTotal, max: stageDef().plates, stack3d: world.plateStackCount ? world.plateStackCount() : -1 }; },
+    inventory: function () { return { plates: S.plates, plateTotal: S.plateTotal, clean: +S.clean.toFixed(1), slots: R.slots.map(function (x) { return x ? Object.assign({}, x) : null; }), messes: R.messes.map(function (m) { return Object.assign({}, m); }), sinkDirty: R.sinkDirty }; },
+    shop: { name: function (nm) { if (nm != null) setShopName(nm); return S.shopName; }, setName: setShopName },
+    dropFloor: function () { doFloorDrop(false); updateFocus(); updateHUD(0); },
+    giveHeld: function (it) { setHeld(it ? Object.assign({}, it) : null); updateFocus(); updateHUD(0); },
+    worldInfo: function () {
+      return {
+        zones: world.zonesInfo ? world.zonesInfo() : null,
+        door: world.doorState ? world.doorState() : null,
+        fridge: world.fridgeState ? world.fridgeState() : null,
+        plateStack: world.plateStackCount ? world.plateStackCount() : -1,
+        messCount: world.messCount ? world.messCount() : -1,
+        staffCount: world.staffCount ? world.staffCount() : -1,
+        shopName: world.shopName,
+        labelsVisible: world.getLabelsVisible ? world.getLabelsVisible() : null,
+        labelCount: world.labelCount ? world.labelCount() : 0
+      };
+    },
     buyStage: function () { buyStage(false); },
     setTab: function (t) { R.shopTab = t; renderShop(); },
     forceStage: function (n) { S.stage = n; world.buildStage(n, S.up); initRuntime(); R.held = null; saveNow(); },
@@ -2409,6 +3060,8 @@
     R.firstOrder = S.served === 0;
     world = window.LSKWorld.create(THREE, scene);
     world.attachHeldTo(camera);
+    world.shopName = S.shopName;
+    world.onDoorChime = function () { sfx('door'); };
     world.buildStage(S.stage, S.up);
     initRuntime();
     R.held = null;
@@ -2447,7 +3100,12 @@
       world.setBoard(null, R.board.item === 'green_onion', R.board.item === 'chopped_onion');
       world.syncBurners(R.burners);
       world.setLabelsVisible(!!(TUT.active && !TUT.done)); // 이름표는 튜토리얼 모드에서만 (v1.1.0)
-      world.update(dt, now / 1000);
+      // v1.1.1: 여닫는 문(플레이어·손님 근접) · 냉장고 문(피커 열림) · 접시 더미 · 가게 이름 간판
+      const doorBodies = [{ x: R.player.x, z: R.player.z }];
+      for (let ci = 0; ci < R.custs.length; ci++) { const cg = R.custs[ci].g; if (cg) doorBodies.push({ x: cg.position.x, z: cg.position.z }); }
+      world.setFridgeOpen(!!(R.modal === 'picker' && R.modalArg === 'fridge'));
+      world.setPlateStack(S.plates);
+      world.update(dt, now / 1000, { bodies: doorBodies });
       world.setTimeOfDay(S.clock);
       updateCamera(dt, now);
       if (R.mode === 'play') updateHUD(dt);

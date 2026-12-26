@@ -1,6 +1,10 @@
 /* =====================================================
    저사양 키친 — 3D 월드 (밝은 동네 식당 · 키친 · 손님 · 아이템)
-   ALPHA v1.1.0
+   ALPHA v1.1.1
+   - 지파(Z-fighting) 제거: 개수대 분리 단차 · 팬트리 선반 폭 보정
+   - 하얀 타일 주방 / 따뜻한 우드 홀 분리 (낮은 카운터 벽 + 가운데 넓은 통로)
+   - 여닫는 유리문(딩동) · 여닫는 냉장고 문 · 3D 쓰레기통/대걸레 · 접시 더미 · 카운터 임시 자리 · 얼룩 데칼
+   - 아르바이트(서빙·설거지) 3D 직원
    - 정적 지오메트리는 재질별로 병합(드로우콜 절약)
    - 화구 · 도마 · 테이블 접시 · 손님 · 손에 든 아이템 · 튜토리얼 비컨은 동적
    ===================================================== */
@@ -26,6 +30,8 @@ window.LSKWorld = (function () {
   const PLATES = { x: 2.38, z: -3.2 };
   const SINK = { x: 0.94, z: -3.18 };               // 뒷 조리대 — 화구와 도마 사이
   const DOOR_HALF = 0.62;
+  const DIVIDER_Z = 1.05;   // v1.1.1: 홀/주방을 나누는 낮은 카운터 벽의 z 위치
+  const GAP_HALF = 0.95;    // 가운데 열린 통로 반폭 (통로 폭 1.9 m)
 
   const FONT = "'Noto Sans CJK KR', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif";
 
@@ -115,6 +121,39 @@ window.LSKWorld = (function () {
     tileTex.wrapS = tileTex.wrapT = THREE.RepeatWrapping;
     tileTex.repeat.set(8.2, 1.1);
 
+    /* v1.1.1: 하얀 타일 주방 벽 · 밝은 흰색/연회색 체크 타일 주방 바닥 */
+    function drawWhiteTiles(ctx, w, h) {
+      ctx.fillStyle = '#c9d3d9'; ctx.fillRect(0, 0, w, h);
+      const n = 2, s = w / n;
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+        const v = 253 - ((i * 5 + j * 9) % 4);
+        ctx.fillStyle = 'rgb(' + v + ',' + v + ',' + (v - 1) + ')';
+        ctx.fillRect(i * s + 2, j * s + 2, s - 4, s - 4);
+        ctx.fillStyle = 'rgba(255,255,255,0.9)';
+        ctx.fillRect(i * s + 4, j * s + 4, s - 8, 3);
+        ctx.fillStyle = 'rgba(168,184,196,0.38)';
+        ctx.fillRect(i * s + 4, j * s + s - 7, s - 8, 3);
+      }
+    }
+    const whiteTileTex = canvasTex(128, 128, drawWhiteTiles);
+    whiteTileTex.wrapS = whiteTileTex.wrapT = THREE.RepeatWrapping;
+    const whiteTileSideTex = canvasTex(128, 128, drawWhiteTiles);
+    whiteTileSideTex.wrapS = whiteTileSideTex.wrapT = THREE.RepeatWrapping;
+    const kitchenFloorTex = canvasTex(256, 256, function (ctx, w, h) {
+      ctx.fillStyle = '#c3ced5'; ctx.fillRect(0, 0, w, h);
+      const n = 4, s = w / n;
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+        const cx = i * s, cy = j * s;
+        ctx.fillStyle = ((i + j) % 2 === 0) ? '#f7fafb' : '#e4ecf0';
+        ctx.fillRect(cx + 2, cy + 2, s - 4, s - 4);
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        ctx.fillRect(cx + 5, cy + 5, s - 10, 4);
+        ctx.fillStyle = 'rgba(158,176,188,0.28)';
+        ctx.fillRect(cx + 5, cy + s - 9, s - 10, 4);
+      }
+    });
+    kitchenFloorTex.wrapS = kitchenFloorTex.wrapT = THREE.RepeatWrapping;
+
     const skyTex = canvasTex(64, 256, function (ctx, w, h) {
       const g = ctx.createLinearGradient(0, 0, 0, h);
       g.addColorStop(0, '#78bdf0'); g.addColorStop(0.55, '#bfe3fa'); g.addColorStop(1, '#f4fbff');
@@ -137,6 +176,21 @@ window.LSKWorld = (function () {
       black: lam(0x2b2e33),
       white: lam(0xfdfdf8),
       tile: new THREE.MeshLambertMaterial({ map: tileTex }),
+      whiteTile: new THREE.MeshLambertMaterial({ map: whiteTileTex, emissive: 0x3a3f42, emissiveMap: whiteTileTex }),
+      whiteTileSide: new THREE.MeshLambertMaterial({ map: whiteTileSideTex, emissive: 0x3a3f42, emissiveMap: whiteTileSideTex }),
+      kitchenFloor: new THREE.MeshLambertMaterial({ map: kitchenFloorTex, emissive: 0x30363a, emissiveMap: kitchenFloorTex }),
+      woodWarm: lam(0xb17a45),
+      cabinetWhite: lam(0xeef2f2),
+      trashBody: lam(0x7e8a93),
+      trashDark: lam(0x4f5961),
+      fridgeGlow: new THREE.MeshBasicMaterial({ color: 0xe4f5ff }),
+      fridgeInner: lam(0xbfe0ef),
+      fridgeShelf: new THREE.MeshBasicMaterial({ color: 0xd7effa }),
+      doorGlass: new THREE.MeshBasicMaterial({ color: 0xcfeaf7, transparent: true, opacity: 0.24, depthWrite: false }),
+      mopStick: lam(0xbe8f57),
+      mopHead: lam(0xe3e8ea),
+      shard: lam(0xf8fafb),
+      messDark: lam(0x6b5138),
       glass: new THREE.MeshBasicMaterial({ color: 0xd4ecf7, transparent: true, opacity: 0.2, depthWrite: false }),
       bulb: new THREE.MeshBasicMaterial({ color: 0xffeeb5 }),
       shade: lam(0xe2674a, { side: THREE.DoubleSide }),
@@ -301,6 +355,7 @@ window.LSKWorld = (function () {
     })();
     const custGroup = new THREE.Group(); custGroup.name = 'customers'; scene.add(custGroup);
     const chefGroup = new THREE.Group(); chefGroup.name = 'chefs'; scene.add(chefGroup); // 멀티플레이 다른 셰프들
+    const staffGroup = new THREE.Group(); staffGroup.name = 'staff'; scene.add(staffGroup); // v1.1.1 아르바이트 직원들
 
     /* =====================================================
        배치(Batch) — 재질별 지오메트리 병합
@@ -384,12 +439,13 @@ window.LSKWorld = (function () {
        SHELL (바닥 · 벽 · 천장 · 남쪽 유리 전면 · 바깥 거리)
        ===================================================== */
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
-    let floorMesh, ceilMesh, westWall, eastWall, northWall, sWainL, sWainR, sTop, sGlassL, sGlassR;
+    let floorMesh, kitchenFloorMesh, ceilMesh, westWall, eastWall, northWall, sWainL, sWainR, sTop, sGlassL, sGlassR;
     let sWainLGeo, sWainRGeo, sTopGeo, sGlassLGeo, sGlassRGeo;
     let W = {
       bounds: Object.assign({}, STAGE_BOUNDS[1]),
       stage: 1, colliders: [], stations: [], stationsById: {}
     };
+    W.shopName = (window.LSK_DATA && window.LSK_DATA.SHOP_NAME_DEFAULT) || '저사양 키친';
     W.setTimeOfDay = applyTimeOfDay;
     W.timeInfo = function () { return dnInfo; };
     W.matInfo = function () {
@@ -403,11 +459,12 @@ window.LSKWorld = (function () {
 
     function mk(geo, mat) { const m = new THREE.Mesh(geo, mat); shell.add(m); return m; }
     floorMesh = mk(new THREE.PlaneGeometry(1, 1), M.floor); floorMesh.rotation.x = -Math.PI / 2; floorMesh.position.y = 0.006;
+    kitchenFloorMesh = mk(new THREE.PlaneGeometry(1, 1), M.kitchenFloor); kitchenFloorMesh.rotation.x = -Math.PI / 2; kitchenFloorMesh.position.y = 0.009;
     ceilMesh = mk(new THREE.PlaneGeometry(1, 1), M.ceil); ceilMesh.rotation.x = Math.PI / 2; ceilMesh.position.y = H;
     westWall = mk(unitBox, M.wall);
     eastWall = mk(unitBox, M.wall);
     northWall = mk(unitBox, M.wall);
-    sWainL = mk(unitBox, M.wainscot); sWainR = mk(unitBox, M.wainscot); sTop = mk(unitBox, M.wall);
+    sWainL = mk(unitBox, M.woodWarm); sWainR = mk(unitBox, M.woodWarm); sTop = mk(unitBox, M.wall);
     sGlassLGeo = new THREE.PlaneGeometry(1, 1); sGlassLGeo.rotateY(Math.PI);
     sGlassRGeo = new THREE.PlaneGeometry(1, 1); sGlassRGeo.rotateY(Math.PI);
     sGlassL = mk(sGlassLGeo, M.glass); sGlassR = mk(sGlassRGeo, M.glass);
@@ -461,8 +518,12 @@ window.LSKWorld = (function () {
 
     function layoutShell() {
       const b = W.bounds, w = b.x1 - b.x0, d = b.z1 - b.z0, cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
-      floorMesh.position.set(cx, 0.006, cz); floorMesh.scale.set(w, d, 1);
-      floorTex.repeat.set(w / 1.25, d / 1.25);
+      // v1.1.1: 홀(따뜻한 우드 플랭크) / 주방(하얀 타일) 바닥을 z=DIVIDER_Z 로 나눠 각자 영역만 덮는다 (겹침 없음)
+      const kdF = DIVIDER_Z - b.z0, hdF = b.z1 - DIVIDER_Z;
+      floorMesh.position.set(cx, 0.006, DIVIDER_Z + hdF / 2); floorMesh.scale.set(w, hdF, 1);
+      floorTex.repeat.set(w / 1.25, hdF / 1.25);
+      kitchenFloorMesh.position.set(cx, 0.009, b.z0 + kdF / 2); kitchenFloorMesh.scale.set(w, kdF, 1);
+      kitchenFloorTex.repeat.set(w / 1.15, kdF / 1.15);
       ceilMesh.position.set(cx, H, cz); ceilMesh.scale.set(w, d, 1);
       westWall.position.set(b.x0 - 0.09, H / 2, cz); westWall.scale.set(0.18, H, d + 0.36);
       eastWall.position.set(b.x1 + 0.09, H / 2, cz); eastWall.scale.set(0.18, H, d + 0.36);
@@ -487,6 +548,17 @@ window.LSKWorld = (function () {
        스테이지(집기 · 가구 · 라벨 · 충돌체 · 스테이션)
        ===================================================== */
     let menuBoard = null, shopSign = null;
+    /* v1.1.1 동적 상태 (buildStage 에서 채운다) */
+    let doorPivot = null, doorAngle = 0, doorOpenTarget = 0, doorChimeArmed = true, doorWasOpen = false;
+    let fridgeGroup = null, fridgeDoorL = null, fridgeDoorR = null, fridgeOpenK = 0, fridgeTarget = 0;
+    let plateStackGroup = null, plateStackShown = -1;
+    let trashLid = null, trashLidT = 0;
+    let mopFloor = null;
+    let slotGroup = null, slotMeshes = [null, null, null, null, null, null];
+    let sinkDirtyGroup = null, sinkDirtyShown = -1;
+    let messGroup = null, messObjs = {}, messSeq = 0;
+    let stageDyn = null, staffObjs = { server: null, washer: null };
+    let signOutMesh = null;
 
     function makeMenuTexture(stage) {
       return canvasTex(512, 300, function (ctx, cw, ch) {
@@ -514,13 +586,18 @@ window.LSKWorld = (function () {
         }
       });
     }
-    function makeSignTexture() {
+    /* v1.1.1: 가게 이름을 반영해 간판 캔버스를 다시 그린다 — 모서리는 투명(둥근 사각형 바깥 clearRect) */
+    function makeSignTexture(name) {
+      const nm = (String(name == null ? '' : name).trim().slice(0, 16)) || D.SHOP_NAME_DEFAULT || '저사양 키친';
       return canvasTex(512, 132, function (ctx, cw, ch) {
+        ctx.clearRect(0, 0, cw, ch);
         ctx.fillStyle = '#fff4de'; rr(ctx, 4, 4, cw - 8, ch - 8, 26); ctx.fill();
         ctx.strokeStyle = '#b27d4b'; ctx.lineWidth = 8; rr(ctx, 8, 8, cw - 16, ch - 16, 22); ctx.stroke();
         ctx.fillStyle = '#c9583c'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.font = '900 66px ' + FONT;
-        ctx.fillText('저사양 키친', cw / 2, 56);
+        let fs = 66;
+        ctx.font = '900 ' + fs + 'px ' + FONT;
+        while (ctx.measureText(nm).width > cw - 84 && fs > 24) { fs -= 2; ctx.font = '900 ' + fs + 'px ' + FONT; }
+        ctx.fillText(nm, cw / 2, 55);
         ctx.fillStyle = '#8a6238'; ctx.font = '800 21px ' + FONT;
         ctx.fillText('L O W - S P E C   K I T C H E N', cw / 2, 106);
       });
@@ -581,27 +658,31 @@ window.LSKWorld = (function () {
       const nb = st.burners, nt = st.tables, upg = W.up;
 
       const K = Batcher();
-      /* ---------- 냉장고 ---------- */
-      K.box(M.white, 0.88, 2.0, 0.68, -3.12, 1.0, -3.26);
-      K.box(M.steel, 0.41, 1.92, 0.04, -3.335, 1.02, -2.915);
-      K.box(M.steel, 0.41, 1.92, 0.04, -2.905, 1.02, -2.915);
-      K.box(M.black, 0.86, 0.06, 0.62, -3.12, 0.03, -3.26);
-      K.box(M.steelDark, 0.035, 0.5, 0.05, -3.16, 1.22, -2.88);
-      K.box(M.steelDark, 0.035, 0.5, 0.05, -3.085, 1.22, -2.88);
-      K.cyl(M.pot, 0.11, 0.085, 0.16, 10, -3.12, 2.09, -3.25);
-      K.sph(M.leaf, 0.13, 8, 6, -3.12, 2.26, -3.25, 1, 0.9, 1);
-      // 냉장고 자석 메모
-      K.box(M.flower2, 0.16, 0.12, 0.012, -3.3, 1.62, -2.893, 0.04);
-      K.box(M.flower, 0.13, 0.1, 0.012, -2.93, 1.5, -2.893, -0.06);
+      /* ---------- 냉장고 몸통 (v1.1.1: 문 2짝은 여닫는 동적 오브젝트로 따로 만든다) ---------- */
+      K.box(M.white, 0.88, 2.0, 0.58, -3.12, 1.0, -3.31);   // 몸통 앞면 z = -3.02 (문짝과 10cm 깊이의 안쪽 공간)
+      K.box(M.black, 0.86, 0.06, 0.56, -3.12, 0.03, -3.31);
+      K.cyl(M.pot, 0.11, 0.085, 0.16, 10, -3.12, 2.09, -3.31);
+      K.sph(M.leaf, 0.13, 8, 6, -3.12, 2.26, -3.31, 1, 0.9, 1);
 
-      /* ---------- 뒤쪽 조리대 ---------- */
-      K.box(M.cabinet, 5.25, 0.86, 0.72, 0.075, 0.43, -3.22);
+      /* ---------- 뒤쪽 조리대 (하얀 주방 캐비닛 + 우드 상판) ---------- */
+      K.box(M.cabinetWhite, 5.25, 0.86, 0.72, 0.075, 0.43, -3.22);
       K.box(M.black, 5.25, 0.09, 0.03, 0.075, 0.045, -2.855);
       K.box(M.woodTop, 5.33, 0.06, 0.78, 0.075, 0.89, -3.215);
       // 서랍 손잡이
       for (let i = 0; i < 5; i++) K.box(M.steel, 0.22, 0.03, 0.03, -2.3 + i * 1.06, 0.66, -2.855);
-      // 타일 벽
-      K.box(M.tile, 5.25, 0.7, 0.02, 0.075, 1.27, -3.5);
+
+      /* ---------- v1.1.1: 하얀 타일 주방 벽(북·동·서) + 따뜻한 우드 홀 벽 + 경계 문턱 ---------- */
+      const kd = DIVIDER_Z - b.z0, hd = z1 - DIVIDER_Z;
+      K.box(M.whiteTile, w, H, 0.012, (b.x0 + b.x1) / 2, H / 2, b.z0 + 0.062);
+      K.box(M.whiteTileSide, 0.012, H, kd, b.x0 + 0.062, H / 2, b.z0 + kd / 2);
+      K.box(M.whiteTileSide, 0.012, H, kd, b.x1 - 0.062, H / 2, b.z0 + kd / 2);
+      // 홀 쪽 벽: 따뜻한 우드 웨인스코팅 + 우드 캡
+      K.box(M.woodWarm, 0.012, 0.92, hd, b.x0 + 0.062, 0.46, DIVIDER_Z + hd / 2);
+      K.box(M.woodWarm, 0.012, 0.92, hd, b.x1 - 0.062, 0.46, DIVIDER_Z + hd / 2);
+      K.box(M.woodDark, 0.02, 0.05, hd, b.x0 + 0.066, 0.945, DIVIDER_Z + hd / 2);
+      K.box(M.woodDark, 0.02, 0.05, hd, b.x1 - 0.066, 0.945, DIVIDER_Z + hd / 2);
+      // 홀-주방 경계 바닥 문턱 (우드)
+      K.box(M.woodDark, w, 0.012, 0.09, (b.x0 + b.x1) / 2, 0.013, DIVIDER_Z);
       // 화구 슬래브
       const slabW = 0.86 + (nb - 1) * BURNER_GAP, slabCx = -2.32 + slabW / 2;
       K.box(M.steelDark, slabW, 0.035, 0.62, slabCx, 0.925, STOVE_Z);
@@ -634,26 +715,27 @@ window.LSKWorld = (function () {
       K.cyl(M.jarA, 0.05, 0.05, 0.15, 10, 1.5, 1.829, -3.46);
       K.cyl(M.jarB, 0.045, 0.045, 0.12, 10, 1.62, 1.814, -3.46);
       K.cyl(M.red, 0.04, 0.04, 0.16, 10, 1.72, 1.834, -3.46);
-      // 개수대 옆 소품 (세제 · 행주) — 뒷 조리대
+      // 개수대 옆 소품 (세제 · 수세미) — 테두리와 겹치지 않게 상판 위로
       K.cyl(M.jarB, 0.036, 0.04, 0.13, 10, SINK.x - 0.32, 0.985, -3.55);
       K.cyl(M.white, 0.018, 0.018, 0.05, 8, SINK.x - 0.32, 1.07, -3.55);
-      K.box(M.flower, 0.2, 0.03, 0.1, SINK.x - 0.14, 0.946, -2.9, 0.12);
+      K.box(M.flower, 0.2, 0.03, 0.1, SINK.x - 0.47, 0.935, SINK.z + 0.02, 0.12);
       // 천장 들보
       [0.1, 1.9, 3.7, 5.5, 7.3].forEach(function (bz) {
         if (bz > b.z0 + 0.6 && bz < z1 - 0.6) K.box(M.woodTop, w, 0.08, 0.1, (b.x0 + b.x1) / 2, 2.948, bz);
       });
 
-      /* ---------- 도마 · 접시 · 식재료 선반 ---------- */
-      K.box(M.woodTop, 0.64, 0.035, 0.44, BOARD.x, 0.945, BOARD.z);
-      K.box(M.woodTop, 0.1, 0.03, 0.1, BOARD.x + 0.35, 0.945, BOARD.z);
-      for (let i = 0; i < 6; i++) K.cyl(M.white, 0.125, 0.105, 0.012, 18, PLATES.x, 0.925 + i * 0.015, PLATES.z);
-      K.box(M.woodDark, 0.3, 0.012, 0.3, PLATES.x, 0.918, PLATES.z);
-      // 선반
+      /* ---------- 도마 · 접시 매트 · 식재료 선반 (v1.1.1: 지파 제거) ---------- */
+      K.box(M.woodTop, 0.64, 0.035, 0.44, BOARD.x, 0.9375, BOARD.z);          // 상판(0.92) 위에 딱: 0.920..0.955
+      K.box(M.woodTop, 0.1, 0.03, 0.1, BOARD.x + 0.35, 0.9375, BOARD.z);
+      // 접시는 이제 개수에 맞춰 동적으로 쌓는다(W.setPlateStack). 매트만 고정: 0.920..0.932
+      K.box(M.woodDark, 0.3, 0.012, 0.3, PLATES.x, 0.926, PLATES.z);
+      // 선반 — v1.1.1: 선반 널판 폭을 (1.0 - 옆판 두께*2 - 0.004) = 0.916 으로 줄여, 옆판·뒷판과 같은 평면에 겹치지 않게!
       const shX = 3.32, shZ = -3.38;
-      K.box(M.wood, 0.04, 1.9, 0.44, shX - 0.5, 0.95, shZ);
-      K.box(M.wood, 0.04, 1.9, 0.44, shX + 0.5, 0.95, shZ);
-      K.box(M.cabinet, 1.0, 1.9, 0.03, shX, 0.95, shZ - 0.2);
-      [0.14, 0.64, 1.12, 1.62, 1.88].forEach(function (yy) { K.box(M.woodTop, 1.0, 0.04, 0.44, shX, yy, shZ); });
+      const shInnerW = 1.0 - 0.04 * 2 - 0.004;
+      K.box(M.wood, 0.04, 1.92, 0.44, shX - 0.5, 0.96, shZ);
+      K.box(M.wood, 0.04, 1.92, 0.44, shX + 0.5, 0.96, shZ);
+      K.box(M.cabinet, 1.0, 1.86, 0.03, shX, 0.93, shZ - 0.2);
+      [0.14, 0.64, 1.12, 1.62, 1.88].forEach(function (yy) { K.box(M.woodTop, shInnerW, 0.04, 0.44, shX, yy, shZ); });
       // 선반 위 잡화
       K.box(M.crate, 0.3, 0.22, 0.3, shX - 0.25, 0.77, shZ);
       K.cyl(M.jarA, 0.06, 0.06, 0.2, 10, shX + 0.25, 0.76, shZ);
@@ -663,33 +745,59 @@ window.LSKWorld = (function () {
       K.cyl(M.jarB, 0.07, 0.07, 0.24, 10, shX - 0.22, 1.76, shZ);
       K.box(M.flower2, 0.24, 0.16, 0.24, shX + 0.24, 1.72, shZ);
 
-      /* ---------- 아일랜드 (깨끗한 나무 카운터 테이블 — 개수대는 뒷 조리대로 이동) ---------- */
-      K.box(M.wood, 4.9, 0.86, 0.7, -0.75, 0.43, 0.8);
-      K.box(M.black, 4.9, 0.09, 0.03, -0.75, 0.045, 0.455);
-      K.box(M.black, 4.9, 0.09, 0.03, -0.75, 0.045, 1.145);
-      K.box(M.woodTop, 5.0, 0.06, 0.8, -0.75, 0.89, 0.8);
-      K.box(M.panel, 4.74, 0.06, 0.04, -0.75, 0.855, 1.16);
-      K.box(M.panel, 4.74, 0.06, 0.04, -0.75, 0.855, 0.44);
-      for (let i = 0; i < 8; i++) {
-        K.box(M.slat, 0.07, 0.72, 0.03, -3.03 + i * 0.65, 0.44, 1.158);
-        K.box(M.slat, 0.07, 0.72, 0.03, -3.03 + i * 0.65, 0.44, 0.442);
+      /* ---------- v1.1.1: 홀·주방 분리 — 낮은 카운터 벽 + 가운데 넓은 통로 (1.9 m) ---------- */
+      const dz = DIVIDER_Z;
+      const xL0 = b.x0 + 0.04, xL1 = -GAP_HALF, xR0 = GAP_HALF, xR1 = b.x1 - 0.04;
+      function dividerSeg(xa, xb) {
+        const sw = xb - xa, sx = (xa + xb) / 2;
+        K.box(M.cabinetWhite, sw, 0.87, 0.15, sx, 0.435, dz);                 // 속살 0 ~ 0.87
+        K.box(M.whiteTileSide, sw, 0.87, 0.014, sx, 0.435, dz - 0.078);      // 주방 쪽 하얀 타일면 (카운터 너머 손님이 보임)
+        K.box(M.woodWarm, sw, 0.87, 0.014, sx, 0.435, dz + 0.078);           // 홀 쪽 따뜻한 우드면
+        for (let i = 0; i < Math.floor(sw / 0.62); i++) {                    // 홀 쪽 세로 우드 슬랫
+          const px = xa + 0.31 + i * 0.62;
+          if (px < xb - 0.2) K.box(M.slat, 0.075, 0.78, 0.022, px, 0.43, dz + 0.092);
+        }
+        K.box(M.woodTop, sw + 0.04, 0.08, 0.34, sx, 0.913, dz);              // 나무 카운터 상판: 윗면 y=0.953
       }
-      K.box(M.steel, 4.6, 0.03, 0.03, -0.75, 0.16, 1.2);
-      // 개수대 — 뒷 조리대 (화구와 도마 사이)
-      K.box(M.steelDark, 0.66, 0.02, 0.46, SINK.x, 0.922, SINK.z);
-      K.box(M.steel, 0.72, 0.016, 0.05, SINK.x, 0.924, SINK.z - 0.235);
-      K.box(M.steel, 0.72, 0.016, 0.05, SINK.x, 0.924, SINK.z + 0.235);
-      K.box(M.steel, 0.05, 0.016, 0.5, SINK.x - 0.335, 0.924, SINK.z);
-      K.box(M.steel, 0.05, 0.016, 0.5, SINK.x + 0.335, 0.924, SINK.z);
-      K.cyl(M.steel, 0.022, 0.026, 0.28, 10, SINK.x, 1.05, SINK.z - 0.2);
-      K.box(M.steel, 0.045, 0.045, 0.2, SINK.x, 1.18, SINK.z - 0.11);
-      K.cyl(M.steel, 0.018, 0.018, 0.07, 8, SINK.x, 1.13, SINK.z - 0.02);
-      // 아일랜드 펜던트 2개
-      [-2.0, 0.55].forEach(function (px, i) {
-        K.cyl(M.black, 0.008, 0.008, 0.72, 6, px, 2.64, 0.8);
-        K.cyl(i ? M.shade2 : M.shade, 0.045, 0.18, 0.17, 16, px, 2.2, 0.8);
-        K.sph(M.bulb, 0.05, 10, 8, px, 2.13, 0.8);
+      dividerSeg(xL0, xL1); dividerSeg(xR0, xR1);
+      // 통로 양쪽 끝 기둥 캡
+      [xL1, xR0].forEach(function (gx) {
+        K.box(M.woodDark, 0.07, 0.95, 0.34, gx, 0.475, dz);
+        K.box(M.woodTop, 0.1, 0.05, 0.38, gx, 0.978, dz);
       });
+      // 카운터·분리벽 위 펜던트 2개 (홀 쪽에서도 잘 보이게)
+      [-2.4, 2.4].forEach(function (px, i) {
+        const ppx = clamp(px, b.x0 + 0.9, b.x1 - 0.9);
+        K.cyl(M.black, 0.008, 0.008, 0.72, 6, ppx, 2.64, dz);
+        K.cyl(i ? M.shade2 : M.shade, 0.045, 0.18, 0.17, 16, ppx, 2.2, dz);
+        K.sph(M.bulb, 0.05, 10, 8, ppx, 2.13, dz);
+      });
+
+      /* ---------- v1.1.1: 개수대 — 뒷 조리대 (화구와 도마 사이). 상판과 같은 평면을 없앤 분리 단차 ----------
+         상판 윗면 y=0.92. 바닥 슬래브(0.923~0.943) · 금속 테두리(0.921~0.957) · 안쪽 어두운 림(0.9435~0.9515)이
+         서로 다른 높이로 층을 이뤄 어떤 각도에서도 지파(줄무늬 반짝임)가 생기지 않는다. */
+      K.box(M.steelDark, 0.64, 0.02, 0.44, SINK.x, 0.933, SINK.z);                  // 어두운 개수대 바닥(테두리 밑까지 연장)
+      // 금속 바깥 테두리 4면 — 높이 0.036 (0.921 ~ 0.957)
+      K.box(M.steel, 0.72, 0.036, 0.05, SINK.x, 0.939, SINK.z - 0.225);
+      K.box(M.steel, 0.72, 0.036, 0.05, SINK.x, 0.939, SINK.z + 0.225);
+      K.box(M.steel, 0.05, 0.036, 0.50, SINK.x - 0.325, 0.939, SINK.z);
+      K.box(M.steel, 0.05, 0.036, 0.50, SINK.x + 0.325, 0.939, SINK.z);
+      // 안쪽 어두운 림 4면 — 바닥보다 0.5mm 위(0.9435 ~ 0.9515), 테두리보다 낮음
+      K.box(M.black, 0.58, 0.008, 0.026, SINK.x, 0.9475, SINK.z - 0.187);
+      K.box(M.black, 0.58, 0.008, 0.026, SINK.x, 0.9475, SINK.z + 0.187);
+      K.box(M.black, 0.026, 0.008, 0.40, SINK.x - 0.287, 0.9475, SINK.z);
+      K.box(M.black, 0.026, 0.008, 0.40, SINK.x + 0.287, 0.9475, SINK.z);
+      // 수도꼭지 — 개수대 뒤 상판에 세움
+      K.cyl(M.steel, 0.022, 0.026, 0.28, 10, SINK.x, 1.06, SINK.z - 0.34);
+      K.box(M.steel, 0.045, 0.045, 0.24, SINK.x, 1.19, SINK.z - 0.23);
+      K.cyl(M.steel, 0.018, 0.018, 0.08, 8, SINK.x, 1.13, SINK.z - 0.12);
+
+      /* ---------- v1.1.1: 3D 쓰레기통 · 대걸레 (주방 왼쪽 벽가, 뒷 조리대와 분리벽 사이) ---------- */
+      const TRASH_P = { x: b.x0 + 0.26, z: -2.46 };
+      const MOP_P = { x: b.x0 + 0.26, z: -1.30 };
+      K.cyl(M.trashBody, 0.19, 0.155, 0.52, 16, TRASH_P.x, 0.26, TRASH_P.z);
+      K.cyl(M.trashDark, 0.2, 0.2, 0.035, 16, TRASH_P.x, 0.51, TRASH_P.z);
+      K.cyl(M.trashDark, 0.16, 0.155, 0.02, 16, TRASH_P.x, 0.022, TRASH_P.z);
 
       /* ---------- 벽시계 & 메뉴판 프레임 ---------- */
       K.cyl(M.white, 0.17, 0.17, 0.04, 20, 1.17, 2.38, -3.5, Math.PI / 2);
@@ -701,34 +809,48 @@ window.LSKWorld = (function () {
       K.box(M.frame, 0.06, 0.98, 0.06, 1.47, 2.32, -3.555);
       K.box(M.frame, 0.06, 0.98, 0.06, 2.85, 2.32, -3.555);
 
-      /* ---------- 남쪽 유리창 기둥(멀리언) · 문틀 ---------- */
+      /* ---------- v1.1.1: 남쪽 유리 전면 기둥 · 깨끗하게 다시 맞춘 문틀 ----------
+         남쪽 벽 두께 0.18 (안쪽 면 z1 ~ 바깥 면 z1+0.18). 창틀·문설주·상인방·유리문이 모두 y 구간과 z 중심을 공유해
+         서로 삐져나오거나 겹쳐 보이지 않는다. (안쪽 간판은 제거 — 간판은 바깥 정면에만) */
+      const zW = z1 + 0.09;     // 남쪽 벽 중심
+      const RAIL_B = 0.97;      // 아래 창틀: 0.94 ~ 1.00
+      const RAIL_T = 2.21;      // 위 창틀:   2.18 ~ 2.24
+      const jambW = 0.10;
       function mullions(xa, xb, n) {
         for (let i = 0; i <= n; i++) {
           const xx = xa + (xb - xa) * (i / n);
-          K.box(M.woodDark, 0.07, 1.3, 0.12, xx, 1.58, z1 + 0.05);
+          K.box(M.woodDark, 0.07, 1.24, 0.13, xx, 1.59, zW);           // 0.97 ~ 2.21 세로 기둥
         }
-        K.box(M.woodDark, xb - xa, 0.07, 0.16, (xa + xb) / 2, 0.95, z1 + 0.05);
-        K.box(M.woodDark, xb - xa, 0.06, 0.16, (xa + xb) / 2, 2.21, z1 + 0.05);
+        K.box(M.woodDark, xb - xa, 0.06, 0.16, (xa + xb) / 2, RAIL_B, zW);
+        K.box(M.woodDark, xb - xa, 0.06, 0.16, (xa + xb) / 2, RAIL_T, zW);
       }
-      const nL = Math.max(1, Math.round(((-DOOR_HALF - 0.02) - (b.x0 + 0.1)) / 1.25));
-      mullions(b.x0 + 0.1, -DOOR_HALF - 0.02, nL);
-      const nR = Math.max(1, Math.round(((b.x1 - 0.1) - (DOOR_HALF + 0.02)) / 1.25));
-      mullions(DOOR_HALF + 0.02, b.x1 - 0.1, nR);
-      // 문틀 + 유리문 + 손잡이 + 종
-      K.box(M.woodDark, 0.09, 2.3, 0.22, -DOOR_HALF, 1.15, z1);
-      K.box(M.woodDark, 0.09, 2.3, 0.22, DOOR_HALF, 1.15, z1);
-      K.box(M.woodDark, 1.36, 0.1, 0.22, 0, 2.3, z1);
-      K.box(M.woodTop, 1.16, 0.03, 0.12, 0, 0.015, z1); // 낮은 문틱 — 밖으로 걸어 나갈 수 있게 걸림 없음
-      K.box(M.steel, 0.05, 0.56, 0.05, 0.42, 1.12, z1 + 0.09);
-      K.cyl(M.jarA, 0.055, 0.055, 0.03, 10, 0.34, 2.16, z1 - 0.16, Math.PI / 2);
-      // 문 위 'OPEN' 미니 간판
-      K.box(M.woodDark, 0.52, 0.18, 0.05, -0.95, 2.06, z1 - 0.1);
-      // 바깥 정면 간판 받침 + 외부 벽등 (밖에서 가게를 올려다볼 때 반짝)
-      K.box(M.woodDark, 2.84, 0.8, 0.08, 0, 2.6, z1 + 0.21);
-      [-1.42, 1.42].forEach(function (sx) {
-        K.box(M.steelDark, 0.1, 0.14, 0.1, sx, 2.6, z1 + 0.2);
-        K.sph(M.bulb, 0.06, 10, 8, sx, 2.6, z1 + 0.27);
+      const mLx = -DOOR_HALF - jambW / 2, mRx = DOOR_HALF + jambW / 2;
+      const nL = Math.max(1, Math.round((mLx - (b.x0 + 0.1)) / 1.25));
+      mullions(b.x0 + 0.1, mLx, nL);
+      const nR = Math.max(1, Math.round(((b.x1 - 0.1) - mRx) / 1.25));
+      mullions(mRx, b.x1 - 0.1, nR);
+      // 문설주(좌우): x = ±(DOOR_HALF+0.05) 중심, y 0 ~ 2.18 — 위 창틀(2.18) 아래에 딱 맞춤
+      K.box(M.woodDark, jambW, 2.18, 0.21, mLx, 1.09, zW);
+      K.box(M.woodDark, jambW, 2.18, 0.21, mRx, 1.09, zW);
+      // 상인방(헤더): 문설주 위 2.18 ~ 2.32, 좌우 문설주 바깥선까지 — 벽면보다 1.5cm 앞으로 나온 트림
+      K.box(M.woodDark, 2 * DOOR_HALF + jambW * 2 + 0.02, 0.14, 0.24, 0, 2.25, zW + 0.005);
+      // 낮은 문턱 — 밖으로 걸어 나갈 수 있게 걸림 없음
+      K.box(M.woodTop, 2 * DOOR_HALF, 0.025, 0.14, 0, 0.0125, zW);
+      // 문 안쪽 위에 브래킷으로 매단 작은 '딩동' 종 — 상인방 아래(2.18 미만)에 떠 있어 문틀을 뚫지 않는다
+      K.box(M.steelDark, 0.028, 0.028, 0.12, 0, 2.155, zW - 0.125);
+      K.box(M.woodDark, 0.012, 0.06, 0.012, 0, 2.10, zW - 0.175);
+      K.cyl(M.jarA, 0.032, 0.055, 0.09, 12, 0, 2.03, zW - 0.175);
+      // 창 안쪽 'OPEN' 명패 — 문가 기둥과 겹치지 않는 왼쪽 창 한가운데
+      const openX = (b.x0 + 0.1) + (mLx - (b.x0 + 0.1)) * ((nL - 1.5) / nL);
+      K.box(M.woodDark, 0.44, 0.17, 0.035, openX, 1.86, zW - 0.078);
+      K.box(M.flower2, 0.32, 0.07, 0.012, openX, 1.86, zW - 0.10);
+      // 바깥 벽등 2개 — 파사드 바깥면(z1+0.18) 밖에만 장착 (실내로 절대 새어 들어오지 않음)
+      [-1.62, 1.62].forEach(function (sx) {
+        K.box(M.steelDark, 0.12, 0.2, 0.05, sx, 2.42, z1 + 0.205);     // z 0.18 ~ 0.23
+        K.sph(M.bulb, 0.062, 10, 8, sx, 2.42, z1 + 0.275);
       });
+      // 바깥 간판 받침 브래킷 (간판은 아래 signOut 메시가 바깥면 z1+0.245 에 그린다)
+      [-1.0, 1.0].forEach(function (sx) { K.box(M.woodDark, 0.12, 0.05, 0.06, sx, 2.82, z1 + 0.21); });
 
       /* ---------- 식당 가구 ---------- */
       const tableList = [];
@@ -790,17 +912,18 @@ window.LSKWorld = (function () {
         }
       }
       if (stage >= 3) {
-        // 벽등 2개 + 화분 1개
-        [-1.05, 1.05].forEach(function (sx) {
-          K.box(M.woodDark, 0.14, 0.1, 0.06, sx, 2.02, z1 - 0.06);
-          K.sph(M.bulb, 0.07, 10, 8, sx, 2.02, z1 - 0.14);
+        // 벽등 2개 — 남쪽 문벽이 아니라 주방 동·서 벽(하얀 타일 위)에
+        [b.x0 + 0.092, b.x1 - 0.092].forEach(function (lx) {
+          const dir = lx < 0 ? 1 : -1;
+          K.box(M.woodDark, 0.05, 0.12, 0.16, lx, 2.02, 0.0);
+          K.sph(M.bulb, 0.07, 10, 8, lx + dir * 0.055, 2.02, 0.0);
         });
         plants.push({ x: b.x0 + 0.5, z: z1 - 0.55 });
-        // 벽 장식 액자 (동쪽 벽)
-        K.box(M.frame, 0.06, 0.62, 0.86, b.x1 - 0.04, 1.78, 1.0);
-        K.box(M.flower2, 0.02, 0.5, 0.74, b.x1 - 0.075, 1.78, 1.0);
-        K.box(M.frame, 0.06, 0.44, 0.6, b.x1 - 0.04, 1.7, 2.5);
-        K.box(M.shade3, 0.02, 0.32, 0.48, b.x1 - 0.075, 1.7, 2.5);
+        // 벽 장식 액자 (동쪽 벽 · 홀 구간)
+        K.box(M.frame, 0.06, 0.62, 0.86, b.x1 - 0.04, 1.78, 2.35);
+        K.box(M.flower2, 0.02, 0.5, 0.74, b.x1 - 0.075, 1.78, 2.35);
+        K.box(M.frame, 0.06, 0.44, 0.6, b.x1 - 0.04, 1.7, 3.5);
+        K.box(M.shade3, 0.02, 0.32, 0.48, b.x1 - 0.075, 1.7, 3.5);
       }
       plants.forEach(function (p) {
         K.cyl(M.pot, 0.19, 0.14, 0.34, 12, p.x, 0.17, p.z);
@@ -820,21 +943,21 @@ window.LSKWorld = (function () {
       menuBoard.position.set(2.16, 2.32, -3.53);
       stageGroup.add(menuBoard);
 
-      W.signTex = makeSignTexture();
-      const signMat = new THREE.MeshLambertMaterial({ map: W.signTex, emissive: 0x333333, emissiveMap: W.signTex }); signMat.userData.own = true;
-      shopSign = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.64), signMat);
-      shopSign.position.set(0, 2.6, z1 - 0.02); shopSign.rotation.y = Math.PI;
-      stageGroup.add(shopSign);
-      // 바깥 간판 (인도에서 가게를 바라보면 정면으로 읽히는 간판)
-      const signOutMat = new THREE.MeshLambertMaterial({ map: W.signTex, emissive: 0x666666, emissiveMap: W.signTex }); signOutMat.userData.own = true;
-      const signOut = new THREE.Mesh(new THREE.PlaneGeometry(2.62, 0.66), signOutMat);
-      signOut.position.set(0, 2.6, z1 + 0.255);
-      stageGroup.add(signOut);
+      // v1.1.1: 실내(문 위) 간판은 제거 — 문틀에 겹치고 검은 모서리가 보이던 원인. 간판은 바깥 정면에만!
+      W.signTex = makeSignTexture(W.shopName);
+      const signOutMat = new THREE.MeshLambertMaterial({ map: W.signTex, emissive: 0x555555, emissiveMap: W.signTex, transparent: true, alphaTest: 0.35 }); signOutMat.userData.own = true;
+      signOutMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.62, 0.66), signOutMat);
+      signOutMesh.position.set(0, 2.6, z1 + 0.245);
+      signOutMesh.material.depthWrite = true;
+      W.signMat = signOutMat;
+      stageGroup.add(signOutMesh);
 
       /* ---------- 충돌체 ---------- */
       const col = [];
       col.push({ x0: -3.64, x1: 3.9, z0: -3.64, z1: -2.84 });       // 냉장고 + 조리대 + 선반
-      col.push({ x0: -3.28, x1: 1.78, z0: 0.42, z1: 1.18 });         // 아일랜드
+      col.push({ x0: xL0, x1: xL1, z0: dz - 0.17, z1: dz + 0.17 });    // v1.1.1: 왼쪽 낮은 카운터 벽
+      col.push({ x0: xR0, x1: xR1, z0: dz - 0.17, z1: dz + 0.17 });    // 오른쪽 낮은 카운터 벽 (가운데 x -0.95~0.95 통로는 열려 있음)
+      col.push({ x0: TRASH_P.x - 0.2, x1: TRASH_P.x + 0.2, z0: TRASH_P.z - 0.2, z1: TRASH_P.z + 0.2 }); // 3D 쓰레기통
       // 건물 앞벽(유리 전면 + 문틀) — 가운데 출입문(x -0.575 ~ 0.575)은 열려 있어 밖으로 걸어 나갈 수 있다
       col.push({ x0: -12, x1: -(DOOR_HALF - 0.045), z0: z1 - 0.1, z1: z1 + 0.1 });
       col.push({ x0: DOOR_HALF - 0.045, x1: 12, z0: z1 - 0.1, z1: z1 + 0.1 });
@@ -866,6 +989,14 @@ window.LSKWorld = (function () {
       makeLabelSprite('🍽️ 접시', PLATES.x - 0.08, 1.36, -3.03, 0.76);
       S.push({ id: 'sink', kind: 'sink', x: SINK.x, y: 0.95, z: SINK.z, range: 1.6, name: '개수대', icon: '🚰' });
       makeLabelSprite('🚰 개수대', SINK.x, 1.56, -2.88, 0.82);
+      // v1.1.1: 카운터 임시 자리 6곳 (이름표 없음 — 배식대 아님) · 3D 쓰레기통 · 대걸레
+      for (let si = 0; si < 6; si++) {
+        const segA = si < 3 ? xL0 : xR0, segB = si < 3 ? xL1 : xR1, k = (si % 3);
+        const sxp = segA + (segB - segA) * ((k + 0.5) / 3);
+        S.push({ id: 'slot' + si, kind: 'slot', idx: si, x: sxp, y: 0.953, z: dz, range: 1.2, name: '카운터', icon: '🍽️' });
+      }
+      S.push({ id: 'trash', kind: 'trash', x: TRASH_P.x, y: 0.52, z: TRASH_P.z, range: 1.3, name: '쓰레기통', icon: '🗑' });
+      S.push({ id: 'mop', kind: 'mop', x: MOP_P.x, y: 0.6, z: MOP_P.z, range: 1.25, name: '대걸레', icon: '🧹' });
       for (let t = 0; t < nt; t++) {
         const T = TABLES[t];
         S.push({ id: 'table' + t, kind: 'table', idx: t, x: T.x, y: 0.8, z: T.z, range: 1.42, name: '테이블 ' + (t + 1), icon: '🪑' });
@@ -880,6 +1011,100 @@ window.LSKWorld = (function () {
       for (let i = 0; i < 3; i++) burnerObjs[i].group.visible = i < nb;
       // 테이블 접시 정리
       for (let t = 0; t < 6; t++) { if (tableDish[t]) { tableDish[t].parent && tableDish[t].parent.remove(tableDish[t]); tableDish[t] = null; } }
+
+      /* =====================================================
+         v1.1.1: 스테이지별 동적 오브젝트 (문 · 냉장고 문 · 접시 더미 · 쓰레기 뚜껑 · 대걸레 · 카운터 자리 · 개수대 더러운 접시 · 얼룩)
+         모두 stageDyn 에 담아 buildStage 때 함께 정리된다.
+         ===================================================== */
+      clearGroup(staffGroup);
+      staffObjs = { server: null, washer: null };
+      stageDyn = new THREE.Group(); stageDyn.name = 'stageDyn'; stageGroup.add(stageDyn);
+      W.zones = {
+        dividerZ: dz, gapHalf: GAP_HALF, wall: z1,
+        trash: { x: TRASH_P.x, z: TRASH_P.z }, mop: { x: MOP_P.x, z: MOP_P.z },
+        slots: []
+      };
+      for (let si = 0; si < 6; si++) W.zones.slots.push(W.stationsById['slot' + si] ? { x: W.stationsById['slot' + si].x, z: dz } : null);
+
+      // --- 여닫는 유리문 (경첩은 왼쪽 문설주 안쪽) ---
+      doorPivot = new THREE.Group();
+      doorPivot.position.set(-DOOR_HALF, 0, zW);
+      const leafW = DOOR_HALF * 2 - 0.02, leafH = 2.14;
+      (function buildDoorLeaf() {
+        const fm = M.woodDark;
+        const stile = new THREE.BoxGeometry(0.075, leafH, 0.045);
+        const l1 = new THREE.Mesh(stile, fm); l1.position.set(0.0375, leafH / 2 + 0.02, 0); doorPivot.add(l1);
+        const l2 = new THREE.Mesh(stile, fm); l2.position.set(leafW - 0.0375, leafH / 2 + 0.02, 0); doorPivot.add(l2);
+        const railT = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.085, 0.045), fm); railT.position.set(leafW / 2, leafH + 0.02 - 0.0425, 0); doorPivot.add(railT);
+        const railB = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.13, 0.045), fm); railB.position.set(leafW / 2, 0.02 + 0.065, 0); doorPivot.add(railB);
+        const glass = new THREE.Mesh(new THREE.BoxGeometry(leafW - 0.15, leafH - 0.21, 0.012), M.doorGlass);
+        glass.position.set(leafW / 2, 0.02 + 0.13 + (leafH - 0.21) / 2, 0); glass.renderOrder = 3; doorPivot.add(glass);
+        // 양쪽 손잡이 (문 안·밖)
+        [0.034, -0.034].forEach(function (hz) {
+          const h = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.5, 0.028), M.steel); h.position.set(leafW - 0.095, 1.12, hz); doorPivot.add(h);
+        });
+      })();
+      stageDyn.add(doorPivot);
+      doorAngle = 0; doorOpenTarget = 0; doorChimeArmed = true; doorWasOpen = false;
+
+      // --- 여닫는 냉장고 문 2짝 + 차가운 안쪽(빛·선반·식재료) ---
+      fridgeGroup = new THREE.Group(); stageDyn.add(fridgeGroup);
+      (function buildFridgeInside() {
+        const glow = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 1.86), M.fridgeGlow); glow.position.set(-3.12, 1.05, -3.014); fridgeGroup.add(glow);
+        for (let i = 0; i < 4; i++) {
+          const sh = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.022, 0.07), M.fridgeShelf); sh.position.set(-3.12, 0.42 + i * 0.47, -2.985); fridgeGroup.add(sh);
+        }
+        // 식재료 소품 (차가운 안쪽)
+        const milk = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.2, 0.05), M.white); milk.position.set(-3.36, 0.53, -2.98); fridgeGroup.add(milk);
+        const carton = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.07, 0.08), M.flower2); carton.position.set(-3.0, 1.0, -2.98); fridgeGroup.add(carton);
+        const jar = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.14, 10), M.jarB); jar.position.set(-3.38, 1.48, -2.98); fridgeGroup.add(jar);
+        const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.05, 0.08, 12), M.red); bowl.position.set(-2.98, 1.45, -2.98); fridgeGroup.add(bowl);
+      })();
+      function buildFridgeDoor(hx, side) {
+        const g = new THREE.Group(); g.position.set(hx, 0, -2.92);
+        const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.43, 1.92, 0.045), M.steel); leaf.position.set(side * 0.215, 1.02, 0); g.add(leaf);
+        const inner = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.84, 0.008), M.fridgeInner); inner.position.set(side * 0.215, 1.02, -0.0265); g.add(inner);
+        const handle = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.5, 0.05), M.steelDark); handle.position.set(side * 0.385, 1.22, 0.045); g.add(handle);
+          const mag1 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.01), M.flower2); mag1.position.set(side * 0.28, 1.62, 0.026); g.add(mag1);
+        const mag2 = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.1, 0.01), M.flower); mag2.position.set(side * 0.14, 1.48, 0.026); g.add(mag2);
+        return g;
+      }
+      fridgeDoorL = buildFridgeDoor(-3.56, 1); stageDyn.add(fridgeDoorL);
+      fridgeDoorR = buildFridgeDoor(-2.68, -1); stageDyn.add(fridgeDoorR);
+      fridgeOpenK = 0; fridgeTarget = 0;
+
+      // --- 3D 접시 더미 (개수만큼 실제로 쌓임) ---
+      plateStackGroup = new THREE.Group(); stageDyn.add(plateStackGroup);
+      for (let i = 0; i < 10; i++) {
+        const pg = new THREE.Group();
+        const pl = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.1, 0.014, 20), M.white); pg.add(pl);
+        const rm = new THREE.Mesh(new THREE.TorusGeometry(0.108, 0.007, 5, 22), M.steel); rm.rotation.x = Math.PI / 2; rm.position.y = 0.006; pg.add(rm);
+        pg.position.set(PLATES.x, 0.939 + i * 0.0165, PLATES.z);
+        pg.visible = false; plateStackGroup.add(pg);
+      }
+      plateStackShown = -1;
+
+      // --- 쓰레기통 뚜껑 (열썸 열림 애니메이션) ---
+      trashLid = new THREE.Group(); trashLid.position.set(TRASH_P.x, 0.53, TRASH_P.z); stageDyn.add(trashLid);
+      (function () {
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.035, 18), M.trashDark); cap.position.y = 0.01; trashLid.add(cap);
+        const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 0.05, 10), M.steel); knob.position.y = 0.05; trashLid.add(knob);
+      })();
+      trashLidT = 0;
+
+      // --- 대걸레 (바닥에 기대 둔 모습 · 들면 숨김) ---
+      mopFloor = new THREE.Group(); mopFloor.position.set(MOP_P.x, 0, MOP_P.z); stageDyn.add(mopFloor);
+      (function () {
+        const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.15, 8), M.mopStick); stick.position.set(0.05, 0.63, 0.03); stick.rotation.z = -0.16; mopFloor.add(stick);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.09, 0.14), M.mopHead); head.position.set(0.16, 0.075, 0.05); mopFloor.add(head);
+        const neck = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.07, 0.07), M.mopStick); neck.position.set(0.14, 0.14, 0.05); mopFloor.add(neck);
+      })();
+      mopFloor.visible = true;
+
+      // --- 카운터 임시 자리 · 개수대 더러운 접시 더미 · 얼룩 그룹 ---
+      slotGroup = new THREE.Group(); stageDyn.add(slotGroup); slotMeshes = [null, null, null, null, null, null];
+      sinkDirtyGroup = new THREE.Group(); stageDyn.add(sinkDirtyGroup); sinkDirtyShown = -1;
+      messGroup = new THREE.Group(); stageDyn.add(messGroup); messObjs = {}; messSeq = 0;
     }
 
     /* =====================================================
@@ -1040,6 +1265,10 @@ window.LSKWorld = (function () {
           s.scale.y = 0.2; s.position.set(Math.cos(i * 1.7) * 0.05, 0.024, Math.sin(i * 1.7) * 0.05); g.add(s);
         }
         const fork = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.008, 0.17), IM.plateRim); fork.position.set(0.11, 0.022, 0); fork.rotation.y = 0.5; g.add(fork);
+      } else if (id === 'mop') {
+        const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.95, 8), M.mopStick); stick.position.set(0, 0.16, 0); stick.rotation.z = 0.28; g.add(stick);
+        const neck = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.06), M.mopStick); neck.position.set(0.13, -0.24, 0); g.add(neck);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.12), M.mopHead); head.position.set(0.16, -0.3, 0); g.add(head);
       } else if (id.indexOf('dish_') === 0) {
         const rid = item.recipe || id.slice(5);
         const d = buildDishMesh(rid, item.quality || 'perfect');
@@ -1112,9 +1341,21 @@ window.LSKWorld = (function () {
       }
       const cx = 100, cy = 86, R = 62;
       const p = info.progress;
-      const maxP = 1.3;
+      const maxP = (D.THRESH.MAX_PROGRESS || 1.6) + 0.02;
+      // v1.1.1: 타기 직전(경고 구간)이면 게이지 전체가 붉게 맥동한다
+      const warning = (p >= D.THRESH.WARN_AT && p < D.THRESH.RISKY_END);
+      if (warning) {
+        const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.02);
+        const glow = ctx.createRadialGradient(cx, cy, 20, cx, cy, 98);
+        glow.addColorStop(0, 'rgba(255,120,60,' + (0.14 + pulse * 0.26).toFixed(3) + ')');
+        glow.addColorStop(0.72, 'rgba(217,72,59,' + (0.1 + pulse * 0.24).toFixed(3) + ')');
+        glow.addColorStop(1, 'rgba(217,72,59,0)');
+        ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(cx, cy, 98, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,' + Math.round(96 + pulse * 120) + ',62,' + (0.55 + pulse * 0.45).toFixed(2) + ')';
+        ctx.lineWidth = 7 + pulse * 6; ctx.beginPath(); ctx.arc(cx, cy, 88, 0, Math.PI * 2); ctx.stroke();
+      }
       // 구역 밴드
-      const zones = [[0, D.THRESH.RAW_END, '#e8b04a'], [D.THRESH.RAW_END, D.THRESH.PERFECT_END, '#4fc27f'], [D.THRESH.PERFECT_END, D.THRESH.RISKY_END, '#f08a4a'], [D.THRESH.RISKY_END, maxP, '#d9483b']];
+      const zones = [[0, D.THRESH.RAW_END, '#e8b04a'], [D.THRESH.RAW_END, D.THRESH.PERFECT_END, '#4fc27f'], [D.THRESH.PERFECT_END, D.THRESH.RISKY_END, warning ? '#d9483b' : '#f08a4a'], [D.THRESH.RISKY_END, maxP, '#8e241c']];
       ctx.lineWidth = 10; ctx.lineCap = 'butt';
       zones.forEach(function (z) {
         ctx.strokeStyle = z[2]; ctx.beginPath();
@@ -1128,7 +1369,7 @@ window.LSKWorld = (function () {
       ctx.fillStyle = '#3a2618'; ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI * 2); ctx.fill();
       // 상태 텍스트
       const st = D.cookStatus(p);
-      ctx.fillStyle = 'rgba(58,38,24,0.86)'; rr(ctx, 20, 156, 160, 36, 16); ctx.fill();
+      ctx.fillStyle = warning ? 'rgba(150,32,22,0.94)' : 'rgba(58,38,24,0.86)'; rr(ctx, 20, 156, 160, 36, 16); ctx.fill();
       ctx.fillStyle = st.color === '#e8b04a' ? '#ffd27a' : (st.color === '#3fa66a' ? '#7cf0a8' : (st.color === '#e2674a' ? '#ffb08c' : '#ff8f80'));
       ctx.font = '900 24px ' + FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(st.text, w / 2, 175);
@@ -1565,6 +1806,105 @@ window.LSKWorld = (function () {
     W.chefCount = function () { return chefGroup.children.length; };
 
     /* =====================================================
+       v1.1.1: 🧑‍🍳 아르바이트 직원 3D 캐릭터 (앞치마 · 이름표 · 걷기 애니메이션 · 손에 든 아이템)
+       ===================================================== */
+    function createStaff(role) {
+      const isW = role === 'washer';
+      const def = (D.STAFF && D.STAFF[role]) || { name: isW ? '설거지 알바' : '서빙 알바' };
+      const shirtHex = isW ? 0x4a90b8 : 0xe2674a;
+      const apronHex = isW ? 0x2f6f8c : 0xfffaf0;
+      const shirtM = colMat(shirtHex), sleeveM = colMat(hexMul(shirtHex, 0.82));
+      const apronM = colMat(apronHex);
+      const skinHex = isW ? PAL.skin[1] : PAL.skin[3], hairHex = isW ? PAL.hair[3] : PAL.hair[0], pantsHex = isW ? PAL.pants[0] : PAL.pants[1];
+      const skinM = colMat(skinHex), hairM = colMat(hairHex), pantsM = colMat(pantsHex), shoeM = colMat(hexMul(pantsHex, 0.5));
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(cGeo.body, shirtM); body.position.y = 0.67; g.add(body);
+      const apron = new THREE.Mesh(chefGeo.apron, apronM); apron.position.set(0, 0.63, 0.166); g.add(apron);
+      const apronTop = new THREE.Mesh(chefGeo.apronTop, apronM); apronTop.position.set(0, 0.845, 0.158); g.add(apronTop);
+      const waist = new THREE.Mesh(chefGeo.waist, colMat(hexMul(apronHex, 0.86))); waist.rotation.x = Math.PI / 2; waist.position.y = 0.81; g.add(waist);
+      const neck = new THREE.Mesh(cGeo.neck, skinM); neck.position.y = 1.065; g.add(neck);
+      const fc = document.createElement('canvas'); fc.width = 256; fc.height = 128;
+      const fctx = fc.getContext('2d');
+      const ftex = new THREE.CanvasTexture(fc); ftex.colorSpace = THREE.SRGBColorSpace;
+      const headMat = new THREE.MeshLambertMaterial({ map: ftex });
+      const head = new THREE.Mesh(cGeo.head, headMat); head.position.y = 1.22; g.add(head);
+      drawFaceHead({ fctx: fctx, ftex: ftex, skinCss: hexCss(skinHex) }, 'happy', false);
+      const hm = new THREE.Mesh(cGeo.hair, hairM); hm.position.y = 1.225; hm.rotation.x = -0.32; g.add(hm);
+      if (isW) {
+        const band = new THREE.Mesh(cGeo.beanie, colMat(0x2f6f8c)); band.scale.set(1.0, 0.42, 1.0); band.position.y = 1.30; band.rotation.x = -0.1; g.add(band);
+      } else {
+        const cap = new THREE.Mesh(cGeo.beanie, colMat(0xe2674a)); cap.scale.set(1.04, 0.62, 1.04); cap.position.y = 1.30; cap.rotation.x = -0.12; g.add(cap);
+        const brim = new THREE.Mesh(cGeo.brim, colMat(0xc65338)); brim.position.set(0, 1.30, 0.15); brim.rotation.x = -0.1; g.add(brim);
+      }
+      const arms = [];
+      [-1, 1].forEach(function (s) {
+        const pivot = new THREE.Group(); pivot.position.set(s * 0.212, 0.935, 0);
+        const arm = new THREE.Mesh(cGeo.arm, sleeveM); arm.position.y = -0.155; pivot.add(arm);
+        const hand = new THREE.Mesh(cGeo.hand, skinM); hand.position.y = -0.322; pivot.add(hand);
+        pivot.rotation.z = s * 0.14;
+        g.add(pivot); arms.push(pivot);
+      });
+      const legs = [];
+      [-1, 1].forEach(function (s) {
+        const pivot = new THREE.Group(); pivot.position.set(s * 0.088, 0.4, 0);
+        const leg = new THREE.Mesh(cGeo.leg, pantsM); leg.position.y = -0.17; pivot.add(leg);
+        const shoe = new THREE.Mesh(cGeo.shoe, shoeM); shoe.position.set(0, -0.36, 0.035); pivot.add(shoe);
+        g.add(pivot); legs.push(pivot);
+      });
+      const handHeld = new THREE.Group(); handHeld.position.set(0.02, 0.78, 0.28); g.add(handHeld);
+      let hKey = '';
+      const hCache = {};
+      const tc = document.createElement('canvas'); tc.width = 320; tc.height = 88;
+      const tagTex = new THREE.CanvasTexture(tc); tagTex.colorSpace = THREE.SRGBColorSpace;
+      const tagMat = new THREE.SpriteMaterial({ map: tagTex, transparent: true, depthWrite: false }); tagMat.userData.own = true;
+      const tag = new THREE.Sprite(tagMat); tag.scale.set(0.96, 0.264, 1); tag.position.y = 1.94; tag.renderOrder = 10; g.add(tag);
+      (function drawTag() {
+        const ctx = tc.getContext('2d');
+        ctx.clearRect(0, 0, 320, 88);
+        ctx.fillStyle = 'rgba(44,28,16,0.9)'; rr(ctx, 6, 8, 308, 72, 26); ctx.fill();
+        ctx.strokeStyle = isW ? '#5bb3d6' : '#ffb04a'; ctx.lineWidth = 5; rr(ctx, 6, 8, 308, 72, 26); ctx.stroke();
+        ctx.fillStyle = '#fff6e4'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = '900 38px ' + FONT; ctx.fillText(def.name, 160, 45, 292);
+        tagTex.needsUpdate = true;
+      })();
+      staffGroup.add(g);
+      const st = { role: role, g: g, name: def.name, arms: arms, legs: legs, walk: Math.random() * 6, moving: false, tx: 0, tz: 0, tyaw: 0, hasTarget: false };
+      st.setPose = function (x, z, yaw, moving, held) {
+        st.tx = x; st.tz = z; st.moving = !!moving;
+        if (yaw != null) st.tyaw = yaw;
+        const hk = held ? (held.id + '|' + (held.quality || '') + '|' + (held.recipe || '')) : '';
+        if (hk !== hKey) {
+          hKey = hk;
+          while (handHeld.children.length) handHeld.remove(handHeld.children[0]);
+          if (held) { if (!hCache[hk]) hCache[hk] = buildItemMesh({ id: held.id, quality: held.quality, recipe: held.recipe }); const m = hCache[hk]; m.position.set(0, 0, 0); handHeld.add(m); }
+        }
+      };
+      st.update = function (dt) {
+        const dx = st.tx - g.position.x, dz = st.tz - g.position.z;
+        const d = Math.hypot(dx, dz);
+        if (st.hasTarget) { const k = Math.min(1, dt * 10); g.position.x += dx * k; g.position.z += dz * k; g.rotation.y = lerpAngleLocal(g.rotation.y, st.tyaw, Math.min(1, dt * 10)); }
+        else { g.position.x = st.tx; g.position.z = st.tz; g.rotation.y = st.tyaw; st.hasTarget = true; }
+        const walking = st.moving || d > 0.06;
+        if (walking) {
+          st.walk += dt * 10.5; const sw = Math.sin(st.walk);
+          legs[0].rotation.x = sw * 0.55; legs[1].rotation.x = -sw * 0.55;
+          arms[0].rotation.x = -sw * 0.42; arms[1].rotation.x = sw * 0.42;
+          g.position.y = Math.abs(Math.sin(st.walk)) * 0.03;
+        } else {
+          const kk = Math.min(1, dt * 9);
+          legs[0].rotation.x += (0 - legs[0].rotation.x) * kk; legs[1].rotation.x += (0 - legs[1].rotation.x) * kk;
+          arms[0].rotation.x += (-0.28 - arms[0].rotation.x) * kk; arms[1].rotation.x += (-0.28 - arms[1].rotation.x) * kk;
+          g.position.y += (0 - g.position.y) * kk;
+        }
+      };
+      st.dispose = function () { staffGroup.remove(g); tagMat.dispose(); tagTex.dispose(); ftex.dispose(); headMat.dispose(); };
+      st.setPose(st.tx, st.tz, st.tyaw, false, null);
+      return st;
+    }
+    W.createStaff = createStaff;
+    W.staffCount = function () { return staffGroup.children.length; };
+
+    /* =====================================================
        증기 · 연기 파티클 풀 & 떠오르는 글자
        ===================================================== */
     const puffTex = (function () {
@@ -1591,6 +1931,26 @@ window.LSKWorld = (function () {
       p.sp.material.rotation = Math.random() * 6.28;
       p.sp.visible = true;
     }
+
+    /* v1.1.1: 접시 깨짐 파편 파티클 풀 */
+    const shardFx = [];
+    for (let i = 0; i < 12; i++) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.012, 0.05), M.shard); m.visible = false; fxGroup.add(m);
+      shardFx.push({ m: m, life: 0, max: 0.7, vx: 0, vy: 0, vz: 0, rx: 0, rz: 0 });
+    }
+    let shardFxIdx = 0;
+    W.spawnShards = function (x, z) {
+      for (let i = 0; i < 8; i++) {
+        const p = shardFx[shardFxIdx++ % shardFx.length];
+        p.m.position.set(x + (Math.random() - 0.5) * 0.1, 0.08, z + (Math.random() - 0.5) * 0.1);
+        const a = Math.random() * 6.28, sp = 0.8 + Math.random() * 1.5;
+        p.vx = Math.cos(a) * sp; p.vz = Math.sin(a) * sp; p.vy = 1.6 + Math.random() * 1.4;
+        p.rx = (Math.random() - 0.5) * 16; p.rz = (Math.random() - 0.5) * 16;
+        p.life = 0; p.max = 0.55 + Math.random() * 0.3;
+        p.m.scale.set(0.7 + Math.random() * 0.9, 1, 0.7 + Math.random() * 0.9);
+        p.m.visible = true;
+      }
+    };
 
     const floats = [];
     function floatText(text, x, y, z, color, big) {
@@ -1647,7 +2007,8 @@ window.LSKWorld = (function () {
         if (info.phase === 'idle' || info.phase === 'empty') { b.ring.visible = false; b.lastKey = ''; }
         else {
           b.ring.visible = true;
-          const key = info.phase + '|' + (info.phase === 'cook' ? Math.floor(info.progress * 60) : info.missing);
+          const stw = info.phase === 'cook' ? D.cookStatus(info.progress) : null;
+          const key = info.phase + '|' + (info.phase === 'cook' ? (Math.floor(info.progress * 60) + (stw && stw.warn ? ('|w' + (Math.floor(performance.now() / 70) % 10)) : '')) : info.missing);
           if (key !== b.lastKey) { b.lastKey = key; drawRing(b, info); }
         }
         // 증기 / 연기
@@ -1672,6 +2033,122 @@ window.LSKWorld = (function () {
     W.knifeInfo = function () {
       return { restLocalY: KNIFE_REST_Y, y: +knife.position.y.toFixed(4), rotZ: +knife.rotation.z.toFixed(4), rotX: +knife.rotation.x.toFixed(4), boardTopWorldY: 0.9625, knifeWorldY: +(boardGroup.position.y + knife.position.y).toFixed(4) };
     };
+    /* ---------- v1.1.1 API: 접시 더미 · 카운터 자리 · 개수대 더러운 접시 · 얼룩 · 파편 · 쓰레기 뚜껑 ---------- */
+    W.setPlateStack = function (n) {
+      n = clamp(Math.floor(n || 0), 0, 10);
+      if (n === plateStackShown || !plateStackGroup) return;
+      plateStackShown = n;
+      for (let i = 0; i < plateStackGroup.children.length; i++) plateStackGroup.children[i].visible = i < n;
+    };
+    W.plateStackCount = function () { return plateStackShown; };
+    W.setCounterSlot = function (i, item) {
+      if (!slotGroup || i < 0 || i > 5) return;
+      if (slotMeshes[i]) { slotGroup.remove(slotMeshes[i]); slotMeshes[i] = null; }
+      if (!item) return;
+      const m = buildItemMesh(item);
+      const sp = (W.zones && W.zones.slots) ? W.zones.slots[i] : { x: 0, z: DIVIDER_Z };
+      m.position.set(sp.x, 0.953, sp.z);
+      m.rotation.y = (i * 0.9) % 6.28;
+      slotGroup.add(m); slotMeshes[i] = m;
+    };
+    W.setSinkDirty = function (n) {
+      if (!sinkDirtyGroup) return;
+      n = clamp(Math.floor(n || 0), 0, 8);
+      if (n === sinkDirtyShown) return;
+      sinkDirtyShown = n;
+      while (sinkDirtyGroup.children.length) sinkDirtyGroup.remove(sinkDirtyGroup.children[0]);
+      for (let i = 0; i < n; i++) {
+        const g = new THREE.Group();
+        const pl = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.1, 0.014, 16), IM.plateDirty); g.add(pl);
+        const rim = new THREE.Mesh(new THREE.TorusGeometry(0.108, 0.007, 5, 16), IM.smudge); rim.rotation.x = Math.PI / 2; rim.position.y = 0.006; g.add(rim);
+        g.position.set(SINK.x + (i % 2 ? 0.035 : -0.035), 0.952 + i * 0.018, SINK.z + ((i % 3) - 1) * 0.045);
+        g.rotation.y = i * 0.6;
+        sinkDirtyGroup.add(g);
+      }
+    };
+    W.addMess = function (x, z, kind, recipe) {
+      if (!messGroup) return null;
+      const id = ++messSeq;
+      const g = new THREE.Group(); g.position.set(x, 0.017, z);
+      const shardGeo = new THREE.BoxGeometry(1, 1, 1);
+      const rnd = mulberry(id * 977 + 31);
+      const ns = kind === 'shards_only' ? 10 : 7;
+      for (let i = 0; i < ns; i++) {
+        const sh = new THREE.Mesh(shardGeo, M.shard);
+        const a = rnd() * 6.28, r = 0.05 + rnd() * 0.34;
+        sh.position.set(Math.cos(a) * r, 0.012 + rnd() * 0.012, Math.sin(a) * r);
+        sh.scale.set(0.05 + rnd() * 0.09, 0.012, 0.035 + rnd() * 0.07);
+        sh.rotation.y = rnd() * 6.28; g.add(sh);
+      }
+      // 바닥 자국
+      const stain = new THREE.Mesh(new THREE.CircleGeometry(0.22, 18), M.messDark); stain.rotation.x = -Math.PI / 2; stain.position.y = 0.002; stain.scale.set(1, 0.8, 1); g.add(stain);
+      if (recipe) {
+        const col = (FOOD_COLORS[recipe] || FOOD_COLORS.fried_egg);
+        const spillMat = lam(col.main[1]); spillMat.userData.own = true;
+        const pool = new THREE.Mesh(new THREE.CircleGeometry(0.26, 20), spillMat); pool.rotation.x = -Math.PI / 2; pool.position.y = 0.004; g.add(pool);
+        for (let i = 0; i < 5; i++) {
+          const blob = new THREE.Mesh(new THREE.SphereGeometry(0.05 + rnd() * 0.04, 8, 6), spillMat);
+          const a = rnd() * 6.28, r = 0.27 + rnd() * 0.13;
+          blob.position.set(Math.cos(a) * r, 0.006, Math.sin(a) * r); blob.scale.y = 0.16; g.add(blob);
+        }
+      }
+      messGroup.add(g); messObjs[id] = g;
+      return id;
+    };
+    W.removeMess = function (id) {
+      const g = messObjs[id]; if (!g) return;
+      if (messGroup) messGroup.remove(g);
+      delete messObjs[id];
+    };
+    W.clearMesses = function () {
+      Object.keys(messObjs).forEach(function (k) { if (messGroup) messGroup.remove(messObjs[k]); });
+      messObjs = {};
+    };
+    W.messCount = function () { return Object.keys(messObjs).length; };
+
+    W.popTrash = function () { trashLidT = 1; };
+    W.setFridgeOpen = function (b) { fridgeTarget = b ? 1 : 0; };
+    W.doorState = function () { return { angle: +doorAngle.toFixed(3), target: doorOpenTarget, open: !!(doorOpenTarget === 1 && doorAngle > 0.5), chimeArmed: doorChimeArmed, z: W.bounds.z1 }; };
+    W.fridgeState = function () { return { open: fridgeOpenK > 0.5, k: +fridgeOpenK.toFixed(3), target: fridgeTarget, closed: fridgeOpenK < 0.05 }; };
+    W.dividerZ = function () { return DIVIDER_Z; };
+    W.gapHalf = function () { return GAP_HALF; };
+    W.zonesInfo = function () { return W.zones; };
+    /* 테스트/검증용 구조 정보 */
+    W.geomInfo = function () {
+      return {
+        counterTopY: 0.92,
+        sinkBasin: [0.923, 0.943], sinkRim: [0.921, 0.957], sinkInner: [0.9435, 0.9515],
+        shelfPlankW: +(1.0 - 0.04 * 2 - 0.004).toFixed(3), shelfSideInnerHalf: +(1.0 / 2 - 0.04).toFixed(3),
+        dividerZ: DIVIDER_Z, gapHalf: GAP_HALF, wallZ: W.bounds ? +W.bounds.z1.toFixed(2) : null,
+        doorLeaf: { pivotX: -DOOR_HALF, width: +(DOOR_HALF * 2 - 0.02).toFixed(2), height: 2.14 },
+        jamb: { x: +(DOOR_HALF + 0.05).toFixed(2), w: 0.10, top: 2.18 }, header: [2.18, 2.32]
+      };
+    };
+    W.styleInfo = function () {
+      return {
+        whiteTileMap: !!(M.whiteTile.map && M.whiteTile.map.image), whiteTileEmissive: M.whiteTile.emissive ? M.whiteTile.emissive.getHexString() : null,
+        kitchenFloorMap: !!(M.kitchenFloor.map && M.kitchenFloor.map.image),
+        hallFloorMap: !!(M.floor.map && M.floor.map.image), hallWainscot: M.woodWarm.color.getHexString(),
+        kitchenFloorMeshVisible: !!(kitchenFloorMesh && kitchenFloorMesh.visible), floorMeshVisible: !!(floorMesh && floorMesh.visible)
+      };
+    };
+    W.signInfo = function () {
+      return {
+        interiorSign: !!shopSign, exteriorSign: !!(signOutMesh && signOutMesh.parent),
+        exteriorTransparent: !!(W.signMat && W.signMat.transparent), exteriorAlphaTest: W.signMat ? W.signMat.alphaTest : 0,
+        exteriorZ: signOutMesh ? +signOutMesh.position.z.toFixed(2) : null, wallOuterZ: W.bounds ? +(W.bounds.z1 + 0.18).toFixed(2) : null,
+        shopName: W.shopName
+      };
+    };
+    W.setShopName = function (name) {
+      const nm = (String(name == null ? '' : name).trim().slice(0, 16)) || D.SHOP_NAME_DEFAULT || '저사양 키친';
+      if (W.shopName === nm && W.signTex) return;
+      W.shopName = nm;
+      if (W.signTex) { try { W.signTex.dispose(); } catch (e) {} W.signTex = null; }
+      W.signTex = makeSignTexture(nm);
+      if (W.signMat) { W.signMat.map = W.signTex; W.signMat.emissiveMap = W.signTex; W.signMat.needsUpdate = true; }
+    };
+
     W.setTableDish = function (t, item) {
       if (tableDish[t]) { dyn.remove(tableDish[t]); tableDish[t] = null; }
       if (item) {
@@ -1704,11 +2181,56 @@ window.LSKWorld = (function () {
     W.createCustomer = createCustomer;
     W.floatText = floatText;
     W.sinkPos = SINK;
+    W.platesPos = PLATES;
+    W.boardPos = BOARD;
 
     /* ---------- 프레임 업데이트 ---------- */
     let tAcc = 0;
-    W.update = function (dt, time) {
+    W.update = function (dt, time, ctx) {
       tAcc = time;
+      /* v1.1.1: 여닫는 유리문 · 냉장고 문 · 쓰레기 뚜껑 · 유리 파편 */
+      if (ctx && ctx.bodies && doorPivot) {
+        let near = false;
+        const dzD = W.bounds.z1;
+        for (let i = 0; i < ctx.bodies.length; i++) {
+          const bd = ctx.bodies[i];
+          if (Math.abs(bd.x) < 0.95 && bd.z > dzD - 1.05 && bd.z < dzD + 1.05) { near = true; break; }
+        }
+        doorOpenTarget = near ? 1 : 0;
+      }
+      if (doorPivot) {
+        const want = doorOpenTarget ? 1.92 : 0;
+        const kk = doorOpenTarget ? Math.min(1, dt * 7) : Math.min(1, dt * 2.6);
+        if (doorAngle !== want) {
+          doorAngle += (want - doorAngle) * kk;
+          if (Math.abs(doorAngle - want) < 0.004) doorAngle = want;
+          doorPivot.rotation.y = -doorAngle;   // 안쪽(-z)으로 부드럽게 스윙
+        }
+        if (doorOpenTarget && doorAngle > 0.12 && doorChimeArmed) {
+          doorChimeArmed = false;
+          if (typeof W.onDoorChime === 'function') { try { W.onDoorChime(); } catch (e) {} }
+        } else if (!doorOpenTarget && doorAngle < 0.05) {
+          doorChimeArmed = true;
+        }
+      }
+      if (fridgeDoorL && fridgeDoorR) {
+        fridgeOpenK += (fridgeTarget - fridgeOpenK) * Math.min(1, dt * 7);
+        if (Math.abs(fridgeOpenK - fridgeTarget) < 0.003) fridgeOpenK = fridgeTarget;
+        fridgeDoorL.rotation.y = -fridgeOpenK * 1.95;
+        fridgeDoorR.rotation.y = fridgeOpenK * 1.95;
+      }
+      if (trashLid) {
+        if (trashLidT > 0) { trashLidT = Math.max(0, trashLidT - dt * 2.4); trashLid.rotation.x = -Math.sin(trashLidT * Math.PI) * 1.15; }
+        else if (trashLid.rotation.x !== 0) trashLid.rotation.x = 0;
+      }
+      for (let i = 0; i < shardFx.length; i++) {
+        const sf = shardFx[i]; if (!sf.m.visible) continue;
+        sf.life += dt; sf.vy -= 7.5 * dt;
+        sf.m.position.x += sf.vx * dt; sf.m.position.z += sf.vz * dt; sf.m.position.y += sf.vy * dt;
+        sf.m.rotation.x += sf.rx * dt; sf.m.rotation.z += sf.rz * dt;
+        if (sf.m.position.y < 0.025) { sf.m.position.y = 0.025; sf.vy = -sf.vy * 0.3; sf.vx *= 0.5; sf.vz *= 0.5; sf.rx *= 0.3; sf.rz *= 0.3; }
+        if (sf.life >= sf.max) sf.m.visible = false;
+      }
       // 튜토리얼 비컨 애니메이션 (바닥 링 숨쉬기 + 화살표 통통)
       if (guideGroup.visible) {
         guideTime += dt;

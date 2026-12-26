@@ -10,7 +10,7 @@ window.LSKAudio = (function () {
   let muted = false;
   let sizzleGain = null, boilGain = null, ambGain = null;
   let birdTimer = null, started = false;
-  const log = { unlock: 0, step: 0, chop: 0, sizzle: 0, bell: 0, cash: 0, door: 0, upgrade: 0, wash: 0 };
+  const log = { unlock: 0, step: 0, chop: 0, sizzle: 0, bell: 0, cash: 0, door: 0, upgrade: 0, wash: 0, shatter: 0, warn: 0, mop: 0, trash: 0 };
 
   function ensure() {
     if (ctx) return ctx;
@@ -150,7 +150,43 @@ window.LSKAudio = (function () {
       tone(1318, 0.09, { type: 'triangle', vol: 0.14 }); tone(1760, 0.09, { type: 'triangle', vol: 0.14, when: 0.07 });
       tone(2637, 0.28, { type: 'sine', vol: 0.09, when: 0.13 }); noise(0.22, { type: 'highpass', f: 6200, vol: 0.04, when: 0.05 });
     },
-    door: function () { log.door++; tone(880, 0.22, { type: 'triangle', vol: 0.11 }); tone(698, 0.34, { type: 'triangle', vol: 0.11, when: 0.2 }); },
+    // v1.1.1: 문이 열릴 때 경쾌한 '딩동' 종소리 (두 음 + 은은한 배음)
+    door: function () {
+      log.door++;
+      tone(1319, 0.42, { type: 'triangle', vol: 0.16 });
+      tone(2637, 0.3, { type: 'sine', vol: 0.05 });
+      tone(1047, 0.62, { type: 'triangle', vol: 0.15, when: 0.16 });
+      tone(2093, 0.42, { type: 'sine', vol: 0.045, when: 0.16 });
+      noise(0.05, { type: 'highpass', f: 5200, vol: 0.03, when: 0.16 });
+    },
+    // v1.1.1: 타기 직전 경고음 — 삐! 삐! (짧고 또렷한 두 번)
+    warn: function () {
+      log.warn++;
+      tone(1245, 0.085, { type: 'square', vol: 0.07 });
+      tone(1245, 0.085, { type: 'square', vol: 0.085, when: 0.13 });
+    },
+    // v1.1.1: 접시 쨍그랑 — 깨지는 소리 (높은 파편 노이즈 + 유리 조각 클링크)
+    shatter: function () {
+      log.shatter++;
+      noise(0.22, { type: 'highpass', f: 2600, vol: 0.2 });
+      noise(0.34, { type: 'bandpass', f: 3600, to: 1800, q: 0.9, vol: 0.12, when: 0.03 });
+      tone(2350, 0.16, { type: 'sine', vol: 0.1, to: 1500 });
+      tone(3100, 0.12, { type: 'sine', vol: 0.07, when: 0.05, to: 2100 });
+      tone(1760, 0.2, { type: 'triangle', vol: 0.08, when: 0.09, to: 980 });
+      tone(420, 0.12, { type: 'sine', vol: 0.1, when: 0.02, to: 180 });
+    },
+    // v1.1.1: 대걸레로 바닥 닦기 — 쓱쓱
+    mop: function () {
+      log.mop++;
+      noise(0.28, { type: 'bandpass', f: 700, to: 1500, q: 0.8, vol: 0.09 });
+      noise(0.24, { type: 'bandpass', f: 1500, to: 760, q: 0.8, vol: 0.08, when: 0.2 });
+    },
+    // v1.1.1: 쓰레기통 뚜껑 — 툭
+    trash: function () {
+      log.trash++;
+      noise(0.16, { type: 'lowpass', f: 420, vol: 0.15 });
+      tone(140, 0.14, { type: 'sine', vol: 0.14, to: 80 });
+    },
     upgrade: function () {
       log.upgrade++;
       const seq = [523, 659, 784, 1047, 1319];
