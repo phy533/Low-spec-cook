@@ -1,6 +1,6 @@
 /* =====================================================
    저사양 키친 — 3D 월드 (밝은 동네 식당 · 키친 · 손님 · 아이템)
-   ALPHA v1.0.1
+   ALPHA v1.1.0
    - 정적 지오메트리는 재질별로 병합(드로우콜 절약)
    - 화구 · 도마 · 테이블 접시 · 손님 · 손에 든 아이템 · 튜토리얼 비컨은 동적
    ===================================================== */
@@ -300,6 +300,7 @@ window.LSKWorld = (function () {
       guideDot.position.y = 2.07; guideGroup.add(guideDot);
     })();
     const custGroup = new THREE.Group(); custGroup.name = 'customers'; scene.add(custGroup);
+    const chefGroup = new THREE.Group(); chefGroup.name = 'chefs'; scene.add(chefGroup); // 멀티플레이 다른 셰프들
 
     /* =====================================================
        배치(Batch) — 재질별 지오메트리 병합
@@ -1403,10 +1404,165 @@ window.LSKWorld = (function () {
           c.armR.rotation.x = approachVal(c.armR.rotation.x, 0, dt * 6);
         }
       };
-      c.setBubble = function (o) { if (!o) { bubble.visible = false; return; } bubble.visible = true; drawBubble(c, o); };
+      c.setBubble = function (o) { c.bub = o || null; if (!o) { bubble.visible = false; return; } bubble.visible = true; drawBubble(c, o); };
       c.dispose = function () { custGroup.remove(g); bmat.dispose(); btex.dispose(); ftex.dispose(); headMat.dispose(); };
       return c;
     }
+
+    /* =====================================================
+       👥 멀티플레이 셰프 아바타 (요리사 모자 · 앞치마 · 색깔 옷 · @아이디 태그 · 손에 든 3D 아이템)
+       ===================================================== */
+    const CHEF_COLORS = [0xe2674a, 0x3f9d8c, 0x4a7fb5, 0x8a63c7, 0xd98f38, 0x4f9a57, 0xc0577a, 0x3a8f9c];
+    const chefGeo = {
+      apron: new THREE.BoxGeometry(0.27, 0.34, 0.03),
+      apronTop: new THREE.BoxGeometry(0.17, 0.14, 0.028),
+      waist: new THREE.TorusGeometry(0.19, 0.027, 6, 16),
+      scarf: new THREE.TorusGeometry(0.085, 0.026, 6, 14),
+      hatBand: new THREE.CylinderGeometry(0.128, 0.138, 0.13, 16),
+      hatPuff: new THREE.SphereGeometry(0.165, 14, 10),
+      hatTop: new THREE.SphereGeometry(0.09, 10, 8)
+    };
+    const whiteMat = new THREE.MeshLambertMaterial({ color: 0xfffaf0 });
+    const whiteShadeMat = new THREE.MeshLambertMaterial({ color: 0xf0e6d2 });
+    let chefSeq = 0;
+    function hashCodeStr(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+
+    function createChef(info) {
+      info = info || {};
+      const uid = String(info.uid || ('c' + (++chefSeq)));
+      const seed = hashCodeStr(uid) + 17;
+      const rnd = mulberry(seed);
+      function pick(a) { return a[Math.floor(rnd() * a.length)]; }
+      const outfitHex = (info.color != null) ? (info.color | 0) : CHEF_COLORS[seed % CHEF_COLORS.length];
+      const shirtM = colMat(outfitHex), sleeveM = colMat(hexMul(outfitHex, 0.8));
+      const skinHex = pick(PAL.skin), hairHex = pick(PAL.hair), pantsHex = pick(PAL.pants);
+      const skinM = colMat(skinHex), hairM = colMat(hairHex), pantsM = colMat(pantsHex), shoeM = colMat(hexMul(pantsHex, 0.5));
+
+      const g = new THREE.Group();
+      // 몸통 · 앞치마 · 스카프 · 목
+      const body = new THREE.Mesh(cGeo.body, shirtM); body.position.y = 0.67; g.add(body);
+      const apron = new THREE.Mesh(chefGeo.apron, whiteMat); apron.position.set(0, 0.63, 0.166); g.add(apron);
+      const apronTop = new THREE.Mesh(chefGeo.apronTop, whiteShadeMat); apronTop.position.set(0, 0.845, 0.158); g.add(apronTop);
+      const waist = new THREE.Mesh(chefGeo.waist, whiteShadeMat); waist.rotation.x = Math.PI / 2; waist.position.y = 0.81; g.add(waist);
+      const scarf = new THREE.Mesh(chefGeo.scarf, colMat(0xe2674a)); scarf.rotation.x = Math.PI / 2; scarf.position.y = 1.03; g.add(scarf);
+      const neck = new THREE.Mesh(cGeo.neck, skinM); neck.position.y = 1.065; g.add(neck);
+      // 머리(웃는 얼굴)
+      const fc = document.createElement('canvas'); fc.width = 256; fc.height = 128;
+      const fctx = fc.getContext('2d');
+      const ftex = new THREE.CanvasTexture(fc); ftex.colorSpace = THREE.SRGBColorSpace;
+      const headMat = new THREE.MeshLambertMaterial({ map: ftex });
+      const head = new THREE.Mesh(cGeo.head, headMat); head.position.y = 1.22; g.add(head);
+      const faceOwner = { fctx: fctx, ftex: ftex, skinCss: hexCss(skinHex), mood: 'happy', blinking: false };
+      drawFaceHead(faceOwner, 'happy', false);
+      // 머리카락(모자 아래)
+      const hm = new THREE.Mesh(cGeo.hair, hairM); hm.position.y = 1.225; hm.rotation.x = -0.32; g.add(hm);
+      // 요리사 모자 (흰 토크)
+      const hatBand = new THREE.Mesh(chefGeo.hatBand, whiteMat); hatBand.position.y = 1.405; g.add(hatBand);
+      const hatPuff = new THREE.Mesh(chefGeo.hatPuff, whiteMat); hatPuff.scale.set(1.12, 0.72, 1.12); hatPuff.position.y = 1.52; g.add(hatPuff);
+      const hatPuff2 = new THREE.Mesh(chefGeo.hatTop, whiteMat); hatPuff2.position.set(0.075, 1.565, 0.03); g.add(hatPuff2);
+      // 팔(어깨 피벗) + 손
+      const arms = [];
+      [-1, 1].forEach(function (s) {
+        const pivot = new THREE.Group(); pivot.position.set(s * 0.212, 0.935, 0);
+        const arm = new THREE.Mesh(cGeo.arm, sleeveM); arm.position.y = -0.155; pivot.add(arm);
+        const hand = new THREE.Mesh(cGeo.hand, skinM); hand.position.y = -0.322; pivot.add(hand);
+        pivot.rotation.z = s * 0.14;
+        g.add(pivot); arms.push(pivot);
+      });
+      // 다리(엉덩이 피벗) + 신발
+      const legs = [];
+      [-1, 1].forEach(function (s) {
+        const pivot = new THREE.Group(); pivot.position.set(s * 0.088, 0.4, 0);
+        const leg = new THREE.Mesh(cGeo.leg, pantsM); leg.position.y = -0.17; pivot.add(leg);
+        const shoe = new THREE.Mesh(cGeo.shoe, shoeM); shoe.position.set(0, -0.36, 0.035); pivot.add(shoe);
+        g.add(pivot); legs.push(pivot);
+      });
+      // 손에 든 3D 아이템 (앞쪽으로 들고 있음)
+      const handHeld = new THREE.Group(); handHeld.position.set(0.02, 0.78, 0.28); g.add(handHeld);
+      let heldKey = '';
+      const heldCacheLocal = {};
+      // 이름표 스프라이트 (@아이디)
+      const tc = document.createElement('canvas'); tc.width = 320; tc.height = 88;
+      const tagTex = new THREE.CanvasTexture(tc); tagTex.colorSpace = THREE.SRGBColorSpace;
+      const tagMat = new THREE.SpriteMaterial({ map: tagTex, transparent: true, depthWrite: false }); tagMat.userData.own = true;
+      const tag = new THREE.Sprite(tagMat); tag.scale.set(0.98, 0.27, 1); tag.position.y = 2.06; tag.renderOrder = 10; g.add(tag);
+      const outfitCss = hexCss(outfitHex);
+      function drawTag(name) {
+        const ctx = tc.getContext('2d');
+        ctx.clearRect(0, 0, 320, 88);
+        ctx.fillStyle = 'rgba(44,28,16,0.88)'; rr(ctx, 6, 8, 308, 72, 26); ctx.fill();
+        ctx.strokeStyle = outfitCss; ctx.lineWidth = 5; rr(ctx, 6, 8, 308, 72, 26); ctx.stroke();
+        ctx.fillStyle = '#fff6e4'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        let fs = 38;
+        ctx.font = '900 ' + fs + 'px ' + FONT;
+        while (ctx.measureText(name).width > 280 && fs > 16) { fs -= 2; ctx.font = '900 ' + fs + 'px ' + FONT; }
+        ctx.fillText(name, 160, 45, 292);
+        tagTex.needsUpdate = true;
+      }
+      drawTag(info.name || '@셰프');
+
+      chefGroup.add(g);
+      const c = {
+        uid: uid, g: g, name: info.name || '@셰프', color: outfitHex,
+        tx: info.x == null ? 0 : info.x, tz: info.z == null ? 3 : info.z, tyaw: info.yaw || 0,
+        hasTarget: false, moving: false, walk: rnd() * 6, held: null, arms: arms, legs: legs
+      };
+      c.setTarget = function (x, z, yaw, moving, held) {
+        if (c.tx !== x || c.tz !== z) { c.tx = x; c.tz = z; }
+        if (yaw != null) c.tyaw = yaw;
+        c.moving = !!moving;
+        const hk = held ? (held.id + '|' + (held.quality || '') + '|' + (held.recipe || '')) : '';
+        if (hk !== heldKey) {
+          heldKey = hk;
+          while (handHeld.children.length) handHeld.remove(handHeld.children[0]);
+          c.held = held || null;
+          if (held) {
+            const item = { id: held.id, quality: held.quality, recipe: held.recipe };
+            if (!heldCacheLocal[hk]) heldCacheLocal[hk] = buildItemMesh(item);
+            const m = heldCacheLocal[hk];
+            m.position.set(0, 0, 0);
+            handHeld.add(m);
+          }
+        }
+      };
+      c.setName = function (name) { if (name && name !== c.name) { c.name = name; drawTag(name); } };
+      c.update = function (dt) {
+        const dx = c.tx - g.position.x, dz = c.tz - g.position.z;
+        const d = Math.hypot(dx, dz);
+        if (c.hasTarget) {
+          const k = Math.min(1, dt * 12);
+          g.position.x += dx * k; g.position.z += dz * k;
+          g.rotation.y = lerpAngleLocal(g.rotation.y, c.tyaw, Math.min(1, dt * 11));
+        } else {
+          g.position.x = c.tx; g.position.z = c.tz; g.rotation.y = c.tyaw; c.hasTarget = true;
+        }
+        const walk = c.moving || d > 0.08;
+        if (walk) {
+          c.walk += dt * 10.5;
+          const sw = Math.sin(c.walk);
+          c.legs[0].rotation.x = sw * 0.55; c.legs[1].rotation.x = -sw * 0.55;
+          c.arms[0].rotation.x = -sw * 0.42; c.arms[1].rotation.x = sw * 0.42;
+          g.position.y = Math.abs(Math.sin(c.walk)) * 0.03;
+        } else {
+          const kk = Math.min(1, dt * 9);
+          c.legs[0].rotation.x += (0 - c.legs[0].rotation.x) * kk; c.legs[1].rotation.x += (0 - c.legs[1].rotation.x) * kk;
+          c.arms[0].rotation.x += (-0.32 - c.arms[0].rotation.x) * kk; c.arms[1].rotation.x += (-0.32 - c.arms[1].rotation.x) * kk;
+          g.position.y += (0 - g.position.y) * kk;
+        }
+        // 들고 있는 아이템 살짝 흔들기
+        if (handHeld.children.length) handHeld.rotation.z = Math.sin(c.walk * 0.5) * 0.04;
+      };
+      c.dispose = function () { chefGroup.remove(g); tagMat.dispose(); tagTex.dispose(); ftex.dispose(); headMat.dispose(); };
+      c.setTarget(c.tx, c.tz, c.tyaw, false, info.held || null);
+      g.position.set(c.tx, 0, c.tz); g.rotation.y = c.tyaw; c.hasTarget = true;
+      return c;
+    }
+    function lerpAngleLocal(a, b, t) {
+      let d = b - a; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
+      return a + d * t;
+    }
+    W.createChef = createChef;
+    W.chefCount = function () { return chefGroup.children.length; };
 
     /* =====================================================
        증기 · 연기 파티클 풀 & 떠오르는 글자
@@ -1624,6 +1780,15 @@ window.LSKWorld = (function () {
 
     // 카메라 부착(손에 든 아이템)
     W.attachHeldTo = function (camera) { camera.add(heldRoot); W.camera = camera; };
+
+    // 화구·조리대·테이블 이름표(라벨) 표시/숨김 — 튜토리얼 모드에서만 보인다 (v1.1.0)
+    W.setLabelsVisible = function (v) {
+      const on = !!v;
+      if (labelGroup.visible !== on) labelGroup.visible = on;
+      W.labelsVisible = on;
+    };
+    W.getLabelsVisible = function () { return !!labelGroup.visible; };
+    W.labelCount = function () { return labelSprites.length + (labelGroup.children.length - labelSprites.length); };
 
     // 튜토리얼 가이드 비컨 표시/숨김 (x, z 를 null 로 주면 숨김)
     W.setGuide = function (x, z) {

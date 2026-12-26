@@ -1,13 +1,15 @@
-/* 저사양 키친 (Low-spec-cook) 오프라인 캐시 서비스 워커 — ALPHA v1.0.1 */
-const CACHE = 'lsc-v1.0.1';
+/* 저사양 키친 (Low-spec-cook) 오프라인 캐시 서비스 워커 — ALPHA v1.1.0 */
+const CACHE = 'lsc-v1.1.0';
 const CORE = [
   './',
   './index.html',
-  './style.css?v=2',
-  './js/recipes.js?v=2',
-  './js/audio.js?v=2',
-  './js/world.js?v=2',
-  './js/game.js?v=2',
+  './style.css?v=3',
+  './js/recipes.js?v=3',
+  './js/audio.js?v=3',
+  './js/auth.js?v=3',
+  './js/net.js?v=3',
+  './js/world.js?v=3',
+  './js/game.js?v=3',
   './manifest.json',
   './icon-192.png',
   './icon-512.png'
@@ -28,6 +30,11 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
+  // Supabase(계정·클라우드·Realtime) 요청은 캐시하지 않는다
+  try {
+    const u = new URL(req.url);
+    if (u.hostname.endsWith('supabase.co')) return;
+  } catch (err) {}
   // 페이지 이동은 네트워크 우선(업데이트 반영), 실패 시 캐시
   if (req.mode === 'navigate') {
     e.respondWith(

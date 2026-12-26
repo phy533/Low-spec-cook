@@ -1,14 +1,18 @@
 /* =====================================================
-   저사양 키친 — 게임 로직 (ALPHA v1.0.1)
+   저사양 키친 — 게임 로직 (ALPHA v1.1.0)
    1인칭 이동 · 조리 상태 기계 · 손님 AI · 가게 확장 · 저장 · 개발자 모드
    + 튜토리얼 모드(저장과 분리된 7단계 연습) · 레시피북
+   + 공용 계정(@아이디) · 클라우드 저장 · 드롭인/아웃 멀티플레이(호스트 승계)
    ===================================================== */
 (function () {
   'use strict';
   const D = window.LSK_DATA;
   const A = window.LSKAudio;
+  const AUTH = window.LSKAuth;
+  const NET_FACTORY = window.LSKNET;
 
   const SAVE_KEY = 'lsk_save_v1';
+  const ROOM_KEY_PREFIX = 'lsk_room_v1_';
   const PR = 0.27; // 플레이어 충돌 반지름
   const DAY_START_MIN = 540;   // 09:00 — 새 게임 시작 시각
   const CLOCK_MIN_PER_SEC = 6; // 한 게임 시간 = 10초 → 하루 24시간 = 4분 (부드러운 24시간 사이클)
@@ -52,6 +56,17 @@
   let canvas, boot, hud, modalEl, panelTitle, panelBody, titleEl;
   const $ = function (id) { return document.getElementById(id); };
 
+  /* ---------- 계정 / 클라우드 / 멀티 상태 ---------- */
+  const ACCT = { signedIn: false, username: '', tab: 'login', msg: '', msgKind: '', busy: false, cloudTxt: '' };
+  const MULTI = {
+    active: false, code: null, net: null, host: false, hostId: null, rev: 0,
+    peers: [], chefs: {}, poses: {}, helds: {}, lastSnap: null, lastSnapAt: 0,
+    stateT: 0, poseT: 0, cloudT: 0, cloudBusy: false, cloudOff: false,
+    heldGuardUntil: 0, awaitAckId: 0, intentSeq: 0, lastAck: null,
+    msg: '', connecting: false, soloBackupLoaded: false
+  };
+  let localSavedAt = 0;
+
   /* ---------- 유틸 ---------- */
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
   function fmt(n) { return Math.round(n).toLocaleString('ko-KR'); }
@@ -82,40 +97,78 @@
 
   /* =====================================================
      저장 / 불러오기
+     - 게스트: lsk_save_v1 (이 기기)
+     - 로그인(@아이디): lsk_save_v1_u_<id> + Supabase cook_saves (있으면)
+     - 멀티 방 안에서는 방 상태(lsk_room_v1_<코드>)로 따로 저장한다
      ===================================================== */
-  function loadSave() {
+  function currentSaveKey() {
+    return ACCT.signedIn ? (SAVE_KEY + '_u_' + ACCT.username) : SAVE_KEY;
+  }
+  function readSaveRaw(key) {
     try {
-      const raw = localStorage.getItem(SAVE_KEY);
-      if (!raw) return false;
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
       const o = JSON.parse(raw);
-      if (!o || typeof o !== 'object') return false;
-      S.money = Math.max(0, Math.floor(+o.money || 0));
-      S.stage = (o.stage === 2 || o.stage === 3) ? o.stage : 1;
-      S.up.speed = clamp(Math.floor(+((o.up || {}).speed) || 0), 0, D.UPGRADES.speed.max);
-      S.up.interior = clamp(Math.floor(+((o.up || {}).interior) || 0), 0, D.UPGRADES.interior.max);
-      S.served = Math.max(0, Math.floor(+o.served || 0));
-      S.sat = clamp(+o.sat == null ? 70 : +o.sat, 0, 100);
-      S.day = Math.max(1, Math.floor(+o.day || 1));
-      S.clock = clamp(o.clock == null ? DAY_START_MIN : +o.clock, 0, 1440);
-      S.dailyServed = Math.max(0, Math.floor(+o.dailyServed || 0));
-      S.dailyRevenue = Math.max(0, Math.floor(+o.dailyRevenue || 0));
-      S.dailyTips = Math.max(0, Math.floor(+o.dailyTips || 0));
-      const st = o.settings || {};
-      S.settings.sound = st.sound !== false;
-      S.settings.sens = clamp(+st.sens || 1, 0.5, 2);
-      S.settings.dev = !!st.dev;
-      return true;
-    } catch (e) { return false; }
+      return (o && typeof o === 'object') ? o : null;
+    } catch (e) { return null; }
+  }
+  function applySaveObject(o) {
+    if (!o || typeof o !== 'object') return false;
+    S.money = Math.max(0, Math.floor(+o.money || 0));
+    S.stage = (o.stage === 2 || o.stage === 3) ? o.stage : 1;
+    S.up.speed = clamp(Math.floor(+((o.up || {}).speed) || 0), 0, D.UPGRADES.speed.max);
+    S.up.interior = clamp(Math.floor(+((o.up || {}).interior) || 0), 0, D.UPGRADES.interior.max);
+    S.served = Math.max(0, Math.floor(+o.served || 0));
+    S.sat = clamp(+o.sat == null ? 70 : +o.sat, 0, 100);
+    S.day = Math.max(1, Math.floor(+o.day || 1));
+    S.clock = clamp(o.clock == null ? DAY_START_MIN : +o.clock, 0, 1440);
+    S.dailyServed = Math.max(0, Math.floor(+o.dailyServed || 0));
+    S.dailyRevenue = Math.max(0, Math.floor(+o.dailyRevenue || 0));
+    S.dailyTips = Math.max(0, Math.floor(+o.dailyTips || 0));
+    const st = o.settings || {};
+    S.settings.sound = st.sound !== false;
+    S.settings.sens = clamp(+st.sens || 1, 0.5, 2);
+    S.settings.dev = !!st.dev;
+    localSavedAt = +o.savedAt || 0;
+    return true;
+  }
+  function loadSave() {
+    const o = readSaveRaw(currentSaveKey());
+    if (!o) return false;
+    return applySaveObject(o);
+  }
+  function buildSaveObject() {
+    return {
+      v: 2, money: S.money, stage: S.stage, up: S.up, served: S.served, sat: S.sat,
+      day: S.day, clock: Math.round(S.clock), dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips,
+      settings: S.settings, savedAt: Date.now()
+    };
   }
   function saveNow() {
     if (TUT.active) return; // 튜토리얼 연습 중에는 실제 저장(localStorage)을 절대 건드리지 않는다
-    try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify({
-        v: 1, money: S.money, stage: S.stage, up: S.up, served: S.served, sat: S.sat,
-        day: S.day, clock: Math.round(S.clock), dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips,
-        settings: S.settings
-      }));
-    } catch (e) {}
+    if (MULTI.active) return; // 멀티 방 안에서는 방 상태로 저장 (내 1인 저장은 그대로 보존)
+    const o = buildSaveObject();
+    localSavedAt = o.savedAt;
+    try { localStorage.setItem(currentSaveKey(), JSON.stringify(o)); } catch (e) {}
+    cloudDirty = true;
+  }
+  let cloudDirty = false;
+  let cloudT = 0;
+  function cloudTick(dt) {
+    if (MULTI.active || TUT.active) return;
+    if (!ACCT.signedIn) return;
+    if (!cloudDirty) return;
+    cloudT += dt;
+    if (cloudT < 4) return;
+    cloudT = 0;
+    if (AUTH.cloudState() === 'unavailable') return;
+    cloudDirty = false;
+    AUTH.cloudSave(buildSaveObject()).then(function (res) {
+      if (res && res.ok) { ACCT.cloudTxt = '동기화됨'; }
+      else if (AUTH.cloudState() === 'unavailable') { ACCT.cloudTxt = 'SQL 설정 전 · 이 기기에만 저장'; }
+      else { cloudDirty = true; }
+      if (R.modal === 'account') renderAccount();
+    });
   }
 
   /* =====================================================
@@ -130,7 +183,7 @@
     R.burners = [0, 1, 2].map(function () { return { contents: [], phase: 'empty', recipeId: null, progress: 0, cookware: 'pan', missing: '' }; });
     R.board = { item: null, chops: 0 };
     R.tables = [0, 1, 2, 3, 4, 5].map(function (i) {
-      return { idx: i, state: 'idle', order: null, patience: 1, eatT: 0, cust: null, dirtyOnTable: false, pay: 0, tip: 0, bubbleT: 0, lastDrawn: -1 };
+      return { idx: i, state: 'idle', order: null, patience: 1, eatT: 0, cust: null, dirtyOnTable: false, pay: 0, tip: 0, bubbleT: 0, lastDrawn: -1, dish: null, _dishKey: '' };
     });
     for (let t = 0; t < 6; t++) world.setTableDish(t, null);
     R.spawnT = 4.0;
@@ -154,6 +207,11 @@
     pulseMoney();
     if (x != null && world) world.floatText((label || '') + '+₩' + fmt(n), x, y, z, '#ffe27a');
     saveSoon();
+  }
+  /* 내가 드는 물건 바꾸기 — 멀티 클라이언트에선 방장 스냅샷이 덮어쓰지 않게 잠깐 보호 */
+  function setHeld(h) {
+    R.held = h || null;
+    if (MULTI.active && !MULTI.host) MULTI.heldGuardUntil = performance.now() + 700;
   }
   let saveT = 0;
   function saveSoon() { saveT = 0.6; }
@@ -338,7 +396,7 @@
       case 'stove': return stoveAction(st.idx);
       case 'board': return boardAction();
       case 'plates':
-        if (!held) return { ok: true, icon: '🍽️', text: '깨끗한 접시 집기', run: function () { R.held = { id: 'plate' }; sfx('clink'); } };
+        if (!held) return { ok: true, icon: '🍽️', text: '깨끗한 접시 집기', run: function () { setHeld({ id: 'plate' }); sfx('clink'); } };
         return { ok: false, icon: '🍽️', text: '깨끗한 접시 집기', hint: '손이 가득 찼어요', passive: true };
       case 'sink':
         if (hid === 'dirty_plate') return { ok: true, icon: '🚰', text: '설거지하기', hint: '빈 접시 → 깨끗한 접시', run: doWash };
@@ -372,12 +430,18 @@
   function tryInteract() {
     if (R.mode !== 'play' || R.modal) return;
     updateFocus();
-    const a = R.action;
+    const a = R.action, st = R.station;
     if (!a) return;
     if (!a.ok) {
       sfx('error');
       const btn = $('btnAct'); if (btn) { btn.classList.remove('nope'); void btn.offsetWidth; btn.classList.add('nope'); }
       return;
+    }
+    // 멀티 클라이언트: 공유 상태(화구·도마·테이블)를 바꾸는 행동은 방장에게 의도를 보낸다
+    if (MULTI.active && !MULTI.host && st) {
+      if (st.kind === 'stove') { sendIntent('stove', st.idx, a.text); return; }
+      if (st.kind === 'board') { sendIntent('board', 0, a.text); return; }
+      if (st.kind === 'table') { sendIntent('table', st.idx, a.text); return; }
     }
     a.run();
     updateFocus();
@@ -390,7 +454,7 @@
   function clearTable(t) {
     const T = R.tables[t];
     if (T.state !== 'dirty' || !T.dirtyOnTable) return;
-    T.dirtyOnTable = false; T.state = 'idle';
+    T.dirtyOnTable = false; T.state = 'idle'; T.dish = null; T._dishKey = '';
     world.setTableDish(t, null);
     R.held = { id: 'dirty_plate' };
     sfx('clink'); sfx('pick');
@@ -433,7 +497,9 @@
     const T2 = R.tables[t];
     if (T2.cust) T2.cust.setBubble({ mode: 'reaction', icon: reaction.icon, text: reaction.text, tone: tone });
     if (T2.cust && T2.cust.setMood) T2.cust.setMood(match && (q === 'perfect' || q === 'good') ? 'happy' : 'impatient');
-    world.setTableDish(t, { id: 'dish_' + dish.recipe, recipe: dish.recipe, quality: dish.quality });
+    T.dish = { id: 'dish_' + dish.recipe, recipe: dish.recipe, quality: dish.quality };
+    T._dishKey = JSON.stringify(T.dish);
+    world.setTableDish(t, T.dish);
     sfx('bell');
     if (!match || q !== 'perfect') sfx('error');
     R.orderDirty = true;
@@ -452,7 +518,7 @@
       sfx('cash');
     }
     world.setTableDish(t, null);
-    T.dirtyOnTable = true;
+    T.dirtyOnTable = true; T.dish = null; T._dishKey = 'dirty';
     world.setTableDish(t, { id: 'dirty_plate' });
     if (T.cust && T.cust.setMood) T.cust.setMood('happy');
     // 손님 퇴장
@@ -663,13 +729,61 @@
 
   /* =====================================================
      시뮬레이션 스텝
+     - 멀티: 방장은 simulate(), 참여자는 simulateClient() (내 이동·설거지 + 방장 스냅샷 보간)
      ===================================================== */
+  function washStep(dt) {
+    if (R.washT > 0) {
+      R.washT -= dt;
+      if (R.washT <= 0) {
+        R.washT = 0;
+        if (!R.held) { setHeld({ id: 'plate' }); }
+        if (TUT.active) TUT.washed = true;
+        sfx('clink');
+        const sp = world.sinkPos;
+        world.floatText('✨ 반짝반짝!', sp.x, 1.35, sp.z + 0.45, '#bfe8ff');
+      }
+    }
+  }
+
+  function simulateClient(dt) {
+    R.time += dt;
+    updatePlayer(dt);
+    washStep(dt);
+    // 방장이 보낸 손님 위치로 부드럽게 보간
+    for (let t = 0; t < 6; t++) {
+      const T = R.tables[t], c = T.cust;
+      if (!c) continue;
+      c.t += dt;
+      if (c.rx == null) continue;
+      const dx = c.rx - c.g.position.x, dz = c.rz - c.g.position.z;
+      const d = Math.hypot(dx, dz);
+      if (c.rphase === 'seated') {
+        c.g.position.x = c.rx; c.g.position.z = c.rz; c.g.position.y = -0.1; c.g.rotation.y = c.rry || 0;
+      } else {
+        const k = Math.min(1, dt * 14);
+        c.g.position.x += dx * k; c.g.position.z += dz * k;
+        c.g.rotation.y = lerpAngle(c.g.rotation.y, c.rry || 0, Math.min(1, dt * 10));
+        c.g.position.y = Math.abs(Math.sin(c.t * 9)) * 0.03;
+      }
+      if (c.animate) c.animate(dt, c.rphase !== 'seated' && d > 0.03);
+    }
+    let siz = 0, boil = 0;
+    for (let i = 0; i < 3; i++) {
+      const B = R.burners[i];
+      if (B.phase === 'cook') { if (B.cookware === 'pot') boil++; else siz++; }
+    }
+    if (S.settings.sound) A.setLoops(siz, boil); else A.setLoops(0, 0);
+  }
+
   function simulate(dt) {
     R.time += dt;
     // 영업 시계 — 24시간 연속 사이클(1게임 시간 = 10초, 하루 4분). 튜토리얼·모달·정산 중에는 멈춤
     if (!TUT.active) {
       S.clock += dt * CLOCK_MIN_PER_SEC;
-      if (S.clock >= 1440) { S.clock = 1439; openDayClose(); } // 23:59 → 🌙 DAY N 영업 마감 정산
+      if (S.clock >= 1440) {
+        if (MULTI.active) { autoNextDay(); } // 멀티에선 모두 함께 다음 날로 (모달 없이)
+        else { S.clock = 1439; openDayClose(); } // 23:59 → 🌙 DAY N 영업 마감 정산
+      }
     }
     updatePlayer(dt);
     // 화구 조리
@@ -684,17 +798,7 @@
       }
     }
     // 설거지 진행
-    if (R.washT > 0) {
-      R.washT -= dt;
-      if (R.washT <= 0) {
-        R.washT = 0;
-        if (!R.held) { R.held = { id: 'plate' }; }
-        if (TUT.active) TUT.washed = true;
-        sfx('clink');
-        const sp = world.sinkPos;
-        world.floatText('✨ 반짝반짝!', sp.x, 1.35, sp.z + 0.45, '#bfe8ff');
-      }
-    }
+    washStep(dt);
     // 테이블 타이머
     const st = stageDef();
     for (let t = 0; t < st.tables; t++) {
@@ -845,6 +949,8 @@
     else if (R.modal === 'book') renderBook();
     else if (R.modal === 'tutDone') renderTutDone();
     else if (R.modal === 'dayClose') renderDayClose();
+    else if (R.modal === 'account') renderAccount();
+    else if (R.modal === 'multi') renderMulti();
   }
 
   function renderPicker() {
@@ -915,13 +1021,15 @@
     panelBody.innerHTML =
       '<div class="set-row inline"><div class="set-label">🔊 소리<small>효과음 · 앰비언스</small></div><button class="tgl' + (S.settings.sound ? ' on' : '') + '" data-act="toggleSound" aria-label="소리 켜기/끄기"></button></div>' +
       '<div class="set-row"><div class="set-label">🖱️ 시점 감도 <b id="sensVal">' + S.settings.sens.toFixed(2) + '×</b></div><input class="slider" id="sensRange" type="range" min="0.5" max="2" step="0.05" value="' + S.settings.sens + '"></div>' +
+      '<div class="set-row inline"><div class="set-label">👤 계정<small>' + (ACCT.signedIn ? ('@' + ACCT.username + ' 로그인됨 · 같은 계정으로 저사양 FPS와 연동') : '게스트 · 이 기기에만 저장 중') + '</small></div>' + (ACCT.signedIn ? '<button class="btn sm danger" data-act="acctLogout">로그아웃</button>' : '<button class="btn sm" data-act="openAccount">로그인</button>') + '</div>' +
+      '<div class="set-row inline"><div class="set-label">👥 멀티플레이<small>' + (MULTI.active ? ('방 ' + MULTI.code + ' · ' + MULTI.peers.length + '명 접속 중') : '4자리 코드로 친구와 같은 식당을 함께') + '</small></div><button class="btn sm multi" data-act="openMulti">' + (MULTI.active ? '방 보기' : '열기') + '</button></div>' +
       '<div class="set-row inline"><div class="set-label">⛶ 전체화면<small>가로 화면 권장</small></div><button class="btn sm" data-act="fullscreen">전체화면</button></div>' +
       '<div class="set-row inline"><div class="set-label">🧪 개발자 모드<small>DEV 칩(FPS · 드로우콜)과 빠른 도구</small></div><button class="tgl' + (S.settings.dev ? ' on' : '') + '" data-act="toggleDev" aria-label="개발자 모드"></button></div>' +
-      (TUT.active ? '' : '<div class="set-row inline"><div class="set-label">🗑 저장 초기화<small>가게 · 돈 · 업그레이드 모두 처음으로</small></div>' +
+      (TUT.active ? '' : '<div class="set-row inline"><div class="set-label">🗑 저장 초기화<small>' + (MULTI.active ? '멀티 방에서는 방장만 · 방 상태는 초기화하지 않아요' : '가게 · 돈 · 업그레이드 모두 처음으로') + '</small></div>' +
       (R.confirmReset ? '<button class="btn sm danger" data-act="resetDo">정말 초기화</button>' : '<button class="btn sm" data-act="resetAsk">초기화</button>') + '</div>') +
       '<div class="set-row inline"><div class="set-label">🎓 튜토리얼 다시 하기<small>이동·꺼내기·조리·서빙·설거지를 7단계로 연습 (저장과 분리)</small></div><button class="btn sm" data-act="tutRestart">' + (TUT.active ? '처음부터' : '다시 하기') + '</button></div>' +
       '<div class="ver">상단 📖 레시피 버튼(PC는 R)으로 레시피북을 언제든 펼쳐 볼 수 있어요.</div>' +
-      '<div class="ver">저사양 키친 ALPHA v' + D.VERSION + ' · Three.js WebGL · 데이터 저장: 이 기기</div>';
+      '<div class="ver">저사양 키친 ALPHA v' + D.VERSION + ' · Three.js WebGL · 저장: ' + (ACCT.signedIn ? ('@' + ACCT.username + ' · 이 기기' + (AUTH.cloudReady() ? ' + 클라우드' : '')) : '이 기기(게스트)') + '</div>';
   }
 
   function renderDev() {
@@ -989,11 +1097,13 @@
      ===================================================== */
   function openDayClose() {
     if (TUT.active || R.modal === 'dayClose') return;
+    if (MULTI.active && !MULTI.host) { sendIntent('nextDay'); return; }
     openModal('dayClose');
     sfx('bell');
   }
-  function nextDay() {
+  function nextDay(remote) {
     if (TUT.active) return;
+    if (MULTI.active && !MULTI.host && !remote) { sendIntent('nextDay'); return; }
     S.day += 1; S.clock = 0; // DAY N+1 · 00:00 부터 24시간 영업 다시 시작
     S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
     R.modal = null; R.modalArg = null; R.confirmReset = false; R.celebrate = false;
@@ -1002,7 +1112,7 @@
     initRuntime(); // 남아 있던 빈 접시·테이블·손님 정리
     R.held = null; R.washT = 0; R.washBackup = null;
     R.spawnT = 4.0; R.firstOrder = S.served === 0;
-    R.player.x = 1.15; R.player.z = 3.45; R.player.yaw = 0.32; R.player.pitch = -0.05; R.player.vx = 0; R.player.vz = 0;
+    if (!remote) { R.player.x = 1.15; R.player.z = 3.45; R.player.yaw = 0.32; R.player.pitch = -0.05; R.player.vx = 0; R.player.vz = 0; }
     if (world.setTimeOfDay) world.setTimeOfDay(S.clock, true);
     saveNow();
     sfx('upgrade'); flash();
@@ -1048,6 +1158,616 @@
       '</div>';
   }
 
+  /* =====================================================
+     👤 공용 계정 (@아이디) — 저사양 FPS 와 같은 계정
+     ===================================================== */
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+  function cssColor(n) { return '#' + ('000000' + ((n | 0) >>> 0).toString(16)).slice(-6); }
+
+  function syncAccountState() {
+    const s = AUTH ? AUTH.session() : null;
+    ACCT.signedIn = !!(s && s.username && s.token);
+    ACCT.username = ACCT.signedIn ? s.username : '';
+    updateAcctBadges();
+  }
+  function updateAcctBadges() {
+    const ta = $('titleAcct');
+    if (ta) { ta.textContent = ACCT.signedIn ? ('@' + ACCT.username) : '👤 게스트'; ta.classList.toggle('on', ACCT.signedIn); }
+    const ha = $('hudAcct');
+    if (ha) { if (ACCT.signedIn) { setText(ha, '@' + ACCT.username); ha.classList.remove('off'); } else ha.classList.add('off'); }
+    const hm = $('hudMulti');
+    if (hm) {
+      if (MULTI.active) {
+        setText(hm, '👥 ' + MULTI.code + ' · ' + Math.max(1, MULTI.peers.length) + '명' + (MULTI.host ? ' 👑' : ''));
+        hm.classList.remove('off');
+      } else hm.classList.add('off');
+    }
+  }
+
+  function resetStateDefaults() {
+    S.money = 0; S.stage = 1; S.up = { speed: 0, interior: 0 }; S.served = 0; S.sat = 70;
+    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    hasSave = false; localSavedAt = 0;
+  }
+  function rebuildWorldFromState() {
+    R.firstOrder = S.served === 0;
+    world.buildStage(S.stage, S.up);
+    initRuntime();
+    R.held = null; R.washT = 0; R.washBackup = null;
+    if (world.setTimeOfDay) world.setTimeOfDay(S.clock, true);
+    refreshTitle(); updateFocus(); updateHUD(0);
+  }
+  function applyAccountWorld() {
+    if (TUT.active || MULTI.active) return;
+    resetStateDefaults();
+    hasSave = loadSave();
+    rebuildWorldFromState();
+    saveNow();
+  }
+
+  function afterAuthChange() {
+    syncAccountState();
+    if (MULTI.active) {
+      // 방 안에서는 내 이름만 바뀐다 (방 상태는 그대로)
+      if (MULTI.net) MULTI.net.updateMe({ name: myDisplayName(), color: myColor() });
+      updateAcctBadges();
+      if (R.modal === 'account') renderAccount();
+      if (R.modal === 'settings') renderSettings();
+      return;
+    }
+    applyAccountWorld();
+    if (ACCT.signedIn) {
+      ACCT.cloudTxt = '불러오는 중…';
+      AUTH.cloudLoad().then(function (res) {
+        if (res && res.ok) {
+          if (res.save && typeof res.save === 'object' && Object.keys(res.save).length) {
+            const cs = +res.save.savedAt || 0;
+            if (cs >= (localSavedAt || 0)) {
+              applySaveObject(res.save);
+              hasSave = true;
+              rebuildWorldFromState();
+              ACCT.cloudTxt = '클라우드에서 불러옴';
+            } else { ACCT.cloudTxt = '이 기기 저장이 더 최신'; cloudDirty = true; }
+          } else { ACCT.cloudTxt = '클라우드 저장 준비됨'; if (hasSave) cloudDirty = true; }
+        } else if (res && (res.noSchema || AUTH.cloudState() === 'unavailable')) {
+          ACCT.cloudTxt = 'SQL 설정 전 · 이 기기에만 저장';
+        } else {
+          ACCT.cloudTxt = (res && res.error) || '클라우드 연결 실패 · 이 기기에 저장';
+        }
+        if (R.modal === 'account') renderAccount();
+        if (R.modal === 'settings') renderSettings();
+      });
+    }
+  }
+
+  function acctLogin() {
+    if (ACCT.busy) return;
+    const uEl = $('acctUser'), pEl = $('acctPass');
+    ACCT.msg = ''; ACCT.msgKind = ''; ACCT.busy = true; renderAccount();
+    AUTH.login(uEl ? uEl.value : '', pEl ? pEl.value : '').then(function (res) {
+      ACCT.busy = false;
+      if (res && res.ok) { ACCT.msg = ''; afterAuthChange(); sfx('upgrade'); }
+      else { ACCT.msg = (res && res.error) || '로그인하지 못했어요'; ACCT.msgKind = 'err'; }
+      if (R.modal === 'account') renderAccount();
+    });
+  }
+  function acctRegister() {
+    if (ACCT.busy) return;
+    const uEl = $('acctUser'), pEl = $('acctPass'), nEl = $('acctNick');
+    ACCT.msg = ''; ACCT.msgKind = ''; ACCT.busy = true; renderAccount();
+    AUTH.register(uEl ? uEl.value : '', pEl ? pEl.value : '', nEl ? nEl.value : '').then(function (res) {
+      ACCT.busy = false;
+      if (res && res.ok) { ACCT.msg = ''; afterAuthChange(); sfx('upgrade'); }
+      else { ACCT.msg = (res && res.error) || '가입하지 못했어요'; ACCT.msgKind = 'err'; }
+      if (R.modal === 'account') renderAccount();
+    });
+  }
+  function acctLogout() {
+    AUTH.clear();
+    ACCT.msg = '로그아웃했어요 — 이제 게스트로 이 기기에만 저장돼요'; ACCT.msgKind = 'ok'; ACCT.tab = 'login'; ACCT.cloudTxt = '';
+    afterAuthChange();
+    if (R.modal === 'account') renderAccount();
+    if (R.modal === 'settings') renderSettings();
+    sfx('whoosh');
+  }
+  function acctGuest() {
+    AUTH.clear(); AUTH.setGuestFlag(true);
+    ACCT.msg = '게스트로 시작해요 — 이 기기에만 저장돼요'; ACCT.msgKind = 'ok';
+    afterAuthChange();
+    if (R.modal === 'account') renderAccount();
+    sfx('pick');
+  }
+  function acctCloudNow() {
+    if (!ACCT.signedIn) return;
+    if (AUTH.cloudState() === 'unavailable') { ACCT.cloudTxt = 'SQL 설정 전 · 이 기기에만 저장'; renderAccount(); return; }
+    ACCT.cloudTxt = '올리는 중…'; renderAccount();
+    AUTH.cloudSave(buildSaveObject()).then(function (res) {
+      if (res && res.ok) { ACCT.cloudTxt = '클라우드 저장 완료'; cloudDirty = false; }
+      else if (AUTH.cloudState() === 'unavailable') ACCT.cloudTxt = 'SQL 설정 전 · 이 기기에만 저장';
+      else ACCT.cloudTxt = (res && res.error) || '올리지 못했어요';
+      renderAccount();
+    });
+  }
+
+  function renderAccount() {
+    panelTitle.textContent = '👤 계정';
+    let h = '';
+    if (ACCT.signedIn) {
+      const cs = AUTH.cloudState();
+      const cloudTxt = ACCT.cloudTxt || (cs === 'ok' ? '켜짐 · 가게 진행이 계정에 저장돼요' : (cs === 'unavailable' ? 'SQL 설정 전 · 이 기기에만 저장' : '확인 중…'));
+      h += '<div class="acct-card"><div class="acct-ava">👤</div><div class="acct-info"><b>@' + esc(ACCT.username) + '</b><small>저사양 공용 계정 · 로그인됨 (저사양 FPS와 같은 계정)</small></div></div>' +
+        '<div class="set-row inline"><div class="set-label">☁️ 클라우드 저장<small>' + esc(cloudTxt) + '</small></div><span class="cloud-dot ' + (cs === 'ok' ? 'on' : 'off') + '">' + (cs === 'ok' ? '켜짐' : (cs === 'unavailable' ? '기기 저장' : '…')) + '</span></div>' +
+        '<div class="acct-btns"><button class="btn sm" data-act="acctSyncNow">☁ 지금 동기화</button><button class="btn sm multi" data-act="multiFromAcct">👥 멀티플레이</button><button class="btn sm danger" data-act="acctLogout">로그아웃</button></div>' +
+        '<p class="p-dim">로그인하면 이 계정의 가게 진행을 이 기기와 클라우드(cook_saves)에 저장해요. 게스트로 돌아가려면 로그아웃하세요.</p>';
+    } else {
+      const tab = ACCT.tab || 'login';
+      h += '<div class="tabs"><button class="tab' + (tab === 'login' ? ' on' : '') + '" data-act="acctTab" data-tab="login">로그인</button>' +
+        '<button class="tab' + (tab === 'register' ? ' on' : '') + '" data-act="acctTab" data-tab="register">회원가입</button>' +
+        '<button class="tab' + (tab === 'guest' ? ' on' : '') + '" data-act="acctTab" data-tab="guest">게스트</button></div>';
+      if (tab === 'guest') {
+        h += '<div class="acct-card guest"><div class="acct-ava">🎮</div><div class="acct-info"><b>게스트</b><small>로그인 없이 · 이 기기에만 저장</small></div></div>' +
+          '<p class="p-dim">게스트는 계정 없이 바로 놀 수 있어요. 저장은 이 기기의 브라우저에만 남고, 멀티플레이 방에도 게스트 이름으로 들어갈 수 있어요.</p>' +
+          '<div class="acct-btns"><button class="btn primary" data-act="acctGuest">🎮 게스트로 시작하기</button></div>';
+      } else if (tab === 'register') {
+        h += '<div class="acct-form">' +
+          '<label class="af-l">아이디</label><div class="af-wrap"><span>@</span><input id="acctUser" class="af-inp" type="text" maxlength="20" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="영문 소문자·숫자 2~20자"></div>' +
+          '<label class="af-l">비밀번호</label><input id="acctPass" class="af-inp" type="password" maxlength="64" autocomplete="new-password" placeholder="4자 이상">' +
+          '<label class="af-l">닉네임 <small>(선택)</small></label><input id="acctNick" class="af-inp" type="text" maxlength="12" placeholder="12자까지">' +
+          '<button class="btn primary" data-act="acctRegister"' + (ACCT.busy ? ' disabled' : '') + '>' + (ACCT.busy ? '만드는 중…' : '계정 만들기') + '</button></div>' +
+          '<p class="p-dim">저사양 FPS와 같은 계정이에요. 여기서 만든 계정으로 저사양 FPS에도 로그인할 수 있어요.</p>';
+      } else {
+        h += '<div class="acct-form">' +
+          '<label class="af-l">아이디</label><div class="af-wrap"><span>@</span><input id="acctUser" class="af-inp" type="text" maxlength="20" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="denput"></div>' +
+          '<label class="af-l">비밀번호</label><input id="acctPass" class="af-inp" type="password" maxlength="64" autocomplete="current-password" placeholder="비밀번호">' +
+          '<button class="btn primary" data-act="acctLogin"' + (ACCT.busy ? ' disabled' : '') + '>' + (ACCT.busy ? '로그인 중…' : '로그인') + '</button></div>' +
+          '<p class="p-dim">저사양 FPS의 @아이디·비밀번호를 그대로 써요. 여러 기기에서 동시에 로그인돼요.</p>';
+      }
+    }
+    if (ACCT.msg) h += '<div class="acct-msg ' + (ACCT.msgKind === 'err' ? 'err' : 'ok') + '">' + esc(ACCT.msg) + '</div>';
+    panelBody.innerHTML = h;
+  }
+
+  /* =====================================================
+     👥 멀티플레이 — 4자리 코드 · 드롭인/아웃 · 호스트 승계
+     ===================================================== */
+  let guestTag = 0;
+  function myDisplayName() {
+    if (ACCT.signedIn) return '@' + ACCT.username;
+    if (!guestTag) guestTag = 100 + Math.floor(Math.random() * 900);
+    return '게스트' + guestTag;
+  }
+  function myColor() {
+    const s = myDisplayName();
+    let h2 = 0; for (let i = 0; i < s.length; i++) h2 = (h2 * 31 + s.charCodeAt(i)) >>> 0;
+    return NET_FACTORY.CHEF_COLORS[h2 % NET_FACTORY.CHEF_COLORS.length];
+  }
+  function roomKey(code) { return ROOM_KEY_PREFIX + String(code); }
+  let roomLocalT = 0;
+  function saveRoomLocal(snap, forceWrite) {
+    if (!MULTI.code || !snap) return;
+    MULTI.lastSnap = snap; MULTI.lastSnapAt = Date.now();
+    const now = performance.now();
+    if (!forceWrite && now - roomLocalT < 1200) return;
+    roomLocalT = now;
+    try { localStorage.setItem(roomKey(MULTI.code), JSON.stringify({ snap: snap, at: Date.now() })); } catch (e) {}
+  }
+  function loadRoomLocal(code) {
+    try {
+      const raw = localStorage.getItem(roomKey(code));
+      if (!raw) return null;
+      const o = JSON.parse(raw);
+      if (o && o.snap && typeof o.snap === 'object') return o.snap;
+    } catch (e) {}
+    return null;
+  }
+  function roomNameOf(uid) {
+    for (let i = 0; i < MULTI.peers.length; i++) if (MULTI.peers[i].uid === uid) return MULTI.peers[i].name;
+    if (MULTI.net && uid === MULTI.net.uid) return myDisplayName();
+    return '@셰프';
+  }
+
+  function renderMulti() {
+    panelTitle.textContent = '👥 멀티플레이';
+    let h = '';
+    if (MULTI.active) {
+      const connected = !!(MULTI.net && MULTI.net.joined);
+      let hostName = ''; let meIsHost = MULTI.host;
+      for (let i = 0; i < MULTI.peers.length; i++) if (MULTI.peers[i].host) hostName = MULTI.peers[i].name;
+      const ready = MULTI.host || MULTI.gotSnap || !MULTI.peers.some(function (p) { return !p.me; });
+      h += '<div class="room-hero"><div class="room-code" id="roomCodeTxt">' + MULTI.code + '</div><div class="room-meta"><b>' + (meIsHost ? '👑 내가 방장' : ('👑 방장 ' + esc(hostName || '연결 중…'))) + '</b><small>' + (connected ? '🟢 연결됨' : '🟡 연결 중…') + ' · ' + Math.max(1, MULTI.peers.length) + '명 · 드롭인/아웃 언제든 OK</small></div></div>';
+      h += '<ul class="room-players">';
+      const list = MULTI.peers.length ? MULTI.peers : [{ uid: 'me', name: myDisplayName(), color: myColor(), host: true, me: true }];
+      list.forEach(function (p) {
+        h += '<li><span class="pdot" style="background:' + cssColor(p.color) + '"></span><b>' + esc(p.name) + '</b>' + (p.me ? '<em>나</em>' : '') + (p.host ? '<span class="crown">👑 방장</span>' : '') + '</li>';
+      });
+      h += '</ul>';
+      h += '<div class="room-note">중간에 들어오고 나가도 괜찮아요. 방장이 나가면 남은 사람 중 한 명이 자동으로 방장을 이어받고, 한 명이라도 남아 있으면 방과 가게 상태(돈·화구·손님·시계)가 그대로 이어져요.</div>';
+      if (MULTI.msg) h += '<div class="acct-msg err">' + esc(MULTI.msg) + '</div>';
+      h += '<div class="multi-row">' +
+        (R.mode === 'play' ? '<button class="btn primary" data-act="multiClose">▶ 영업 계속</button>' : '<button class="btn primary" data-act="multiEnter"' + (ready ? '' : ' disabled') + '>' + (ready ? '▶ 영업 시작' : '상태 받는 중…') + '</button>') +
+        '<button class="btn" data-act="multiLeave">🚪 방 나가기</button></div>';
+    } else {
+      h += '<p class="p-dim">4자리 방 코드로 친구와 같은 식당을 함께 운영해요. 중간에 들어오고 나가도 저장되고, 한 명이라도 남아 있으면 연결이 끊기지 않아요.</p>';
+      h += '<div class="multi-sec">' +
+        '<div class="multi-row"><button class="btn primary" data-act="multiCreate">🏠 방 만들기</button><button class="btn" data-act="multiGuest">🎮 게스트 입장</button></div>' +
+        '<div class="multi-join"><span class="hash">#</span><input id="multiCode" class="code-inp" type="tel" inputmode="numeric" maxlength="4" placeholder="0000" aria-label="4자리 방 코드"><button class="btn" data-act="multiJoin">🚪 코드 참가</button></div>' +
+        '<div class="multi-name">내 이름: <b>' + esc(myDisplayName()) + '</b>' + (ACCT.signedIn ? ' <small>(계정 @' + esc(ACCT.username) + ')</small>' : ' <small>(게스트 · <button class="linkbtn" data-act="openAccount">로그인</button>)</small>') + '</div>' +
+        (MULTI.msg ? '<div class="acct-msg err">' + esc(MULTI.msg) + '</div>' : '') +
+        '</div>';
+      h += '<div class="multi-list-h"><span>🌐 공개 방</span><button class="btn xs" data-act="multiRefresh">' + (AUTH.cloudState() === 'ok' ? '↻ 새로고침' : '🌐 공개 방 불러오기') + '</button></div>';
+      h += '<div id="multiList" class="multi-list"><div class="multi-empty">' + (AUTH.cloudState() === 'ok' ? '불러오는 중…' : '공개 방 목록은 Supabase SQL(<b>cook_schema.sql</b>)을 실행하면 켜져요. 지금은 4자리 코드로 직접 참가하면 돼요!') + '</div></div>';
+    }
+    panelBody.innerHTML = h;
+    if (!MULTI.active && AUTH.cloudState() === 'ok') fetchRoomList();
+  }
+
+  function fetchRoomList() {
+    if (MULTI.roomListBusy) return;
+    MULTI.roomListBusy = true;
+    AUTH.roomsList().then(function (res) {
+      MULTI.roomListBusy = false;
+      const el = $('multiList'); if (!el) return;
+      if (!res || !res.ok) {
+        const why = (res && (res.noSchema || res.code === 'PGRST202')) || AUTH.cloudState() === 'unavailable'
+          ? '공개 방 목록은 Supabase SQL(cook_schema.sql)을 실행하면 켜져요. 지금은 코드로 직접 참가하면 돼요!'
+          : '목록을 불러오지 못했어요 — 코드로 직접 참가해 주세요.';
+        el.innerHTML = '<div class="multi-empty">' + why + '</div>';
+        return;
+      }
+      const rooms = res.rooms || [];
+      if (!rooms.length) { el.innerHTML = '<div class="multi-empty">지금 열려 있는 공개 방이 없어요 — 🏠 방 만들기로 첫 방을 열어 보세요!</div>'; return; }
+      let h = '';
+      rooms.forEach(function (r) {
+        const n = Math.max(1, +r.players || 1);
+        h += '<div class="room-item"><span class="ri-code">' + esc(String(r.code)) + '</span><div class="ri-main"><b>' + esc(r.host || '방장') + '</b><small>' + n + '명 · ' + (r.day ? ('DAY ' + r.day) : '영업 중') + '</small></div><button class="btn xs" data-act="multiJoinCode" data-code="' + esc(String(r.code)) + '"' + (n >= 6 ? ' disabled' : '') + '>참가</button></div>';
+      });
+      el.innerHTML = h;
+    });
+  }
+
+  function clearChefs() {
+    Object.keys(MULTI.chefs).forEach(function (u) { try { MULTI.chefs[u].dispose(); } catch (e) {} });
+    MULTI.chefs = {}; MULTI.poses = {};
+  }
+  function ensureChef(uid, pose, peer) {
+    let c = MULTI.chefs[uid];
+    if (!c) {
+      c = world.createChef({
+        uid: uid,
+        name: (peer && peer.name) || (pose && pose.name) || roomNameOf(uid),
+        color: (peer && peer.color != null) ? peer.color : (pose && pose.color),
+        x: pose ? pose.x : 0, z: pose ? pose.z : 3, yaw: pose ? pose.yaw : 0, held: pose ? pose.held : null
+      });
+      MULTI.chefs[uid] = c;
+    }
+    return c;
+  }
+
+  function onPeersUpdate(list) {
+    MULTI.peers = list || [];
+    const myUid = MULTI.net ? MULTI.net.uid : null;
+    const present = {};
+    MULTI.peers.forEach(function (p) { present[p.uid] = p; });
+    Object.keys(MULTI.chefs).forEach(function (u) {
+      if (!present[u] || u === myUid) { try { MULTI.chefs[u].dispose(); } catch (e) {} delete MULTI.chefs[u]; delete MULTI.poses[u]; }
+    });
+    Object.keys(MULTI.helds || {}).forEach(function (u) { if (!present[u] && u !== myUid) delete MULTI.helds[u]; });
+    MULTI.peers.forEach(function (p) {
+      if (p.uid === myUid) return;
+      const chef = MULTI.chefs[p.uid];
+      if (chef) chef.setName(p.name);
+      else if (MULTI.poses[p.uid]) ensureChef(p.uid, MULTI.poses[p.uid], p);
+    });
+    MULTI.helds = MULTI.helds || {};
+    updateAcctBadges();
+    if (R.modal === 'multi') renderMulti();
+  }
+
+  function onHostChanged(newHost, oldHost, isMe) {
+    MULTI.hostId = newHost;
+    MULTI.host = !!isMe;
+    if (isMe) {
+      MULTI.awaitSnapFrom = null;
+      MULTI.rev = Math.max(MULTI.rev, 1) + 1;
+      if (oldHost == null) {
+        // 방을 처음 열었다 / 빈 방에 들어왔다 → 저장된 방 상태가 있으면 이어받고 없으면 새 식당
+        MULTI.gotSnap = true;
+        restoreRoomOrFresh();
+      }
+      broadcastState(true);
+      if (R.mode === 'play') sfx('upgrade');
+      MULTI.msg = oldHost ? '👑 방장이 나가서 내가 새 방장이 됐어요 — 방은 그대로 이어져요' : '';
+      if (R.modal === 'multi') renderMulti();
+    } else {
+      // 방장이 바뀜 → 새 방장의 첫 스냅샷은 rev 와 무관하게 받아들인다 (이전 방장 rev 보다 낮을 수 있음)
+      MULTI.awaitSnapFrom = newHost || null;
+      MULTI.msg = oldHost ? '👑 방장이 나가서 새 방장이 이어받는 중…' : '';
+    }
+    updateAcctBadges();
+  }
+
+  function restoreRoomOrFresh() {
+    const code = MULTI.code;
+    const local = loadRoomLocal(code);
+    if (local) { applyRemoteState(local, true); MULTI.msg = ''; return; }
+    // 새 방: 1단계 새 식당 (내 1인 저장은 건드리지 않음)
+    S.money = 0; S.stage = 1; S.up = { speed: 0, interior: 0 }; S.served = 0; S.sat = 70;
+    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    R.firstOrder = true;
+    world.buildStage(1, S.up); initRuntime(); R.held = null; R.washT = 0; R.washBackup = null;
+    if (world.setTimeOfDay) world.setTimeOfDay(S.clock, true);
+    // 클라우드(cook_rooms)에 저장된 방 상태가 있으면 이어받기 — 0명이어도 영속 (SQL 적용 시)
+    if (MULTI.cloudQueryTried) return;
+    MULTI.cloudQueryTried = true;
+    if (AUTH.cloudState() !== 'ok') return;
+    AUTH.roomGet(code).then(function (res) {
+      if (res && res.ok && res.room && res.room.state && res.room.state.S && MULTI.active && MULTI.code === code && MULTI.host) {
+        const at = +res.room.updated_at_ms || 0;
+        if (at >= MULTI.lastSnapAt) { applyRemoteState(res.room.state, true); broadcastState(true); }
+      }
+    });
+  }
+
+  function enterRoom(code, opts) {
+    opts = opts || {};
+    code = String(code || '').replace(/\D/g, '').slice(0, 4);
+    if (code.length !== 4) { MULTI.msg = '4자리 숫자 방 코드를 입력해 주세요'; if (R.modal === 'multi') renderMulti(); return false; }
+    if (TUT.active) exitTutorial();
+    if (MULTI.net) { try { MULTI.net.leave(); } catch (e) {} }
+    clearChefs();
+    MULTI.active = true; MULTI.code = code; MULTI.host = false; MULTI.hostId = null; MULTI.rev = 0;
+    MULTI.peers = []; MULTI.poses = {}; MULTI.helds = {}; MULTI.lastSnap = null; MULTI.lastSnapAt = 0;
+    MULTI.gotSnap = false; MULTI.cloudQueryTried = false; MULTI.msg = ''; MULTI.connecting = true;
+    MULTI.awaitAckId = 0; MULTI.lastAck = null; MULTI.heldGuardUntil = 0; MULTI.cloudT = 0; MULTI.cloudBusy = false; MULTI.cloudOff = false;
+    MULTI.lastSnapBody = ''; MULTI.lastSnapSentAt = 0; MULTI.lastPoseKey = ''; MULTI.lastPoseSentAt = 0;
+    if (MULTI.stateTimer) { clearInterval(MULTI.stateTimer); MULTI.stateTimer = null; }
+    // rAF 이 멈추거나 느려지는 환경(백그라운드 등)에서도 방장 스냅샷이 계속 나가게
+    MULTI.stateTimer = setInterval(function () {
+      if (MULTI.active && MULTI.host && MULTI.net && MULTI.net.joined) broadcastState();
+    }, 350);
+    const net = NET_FACTORY.create();
+    MULTI.net = net;
+    net.join(code, { name: myDisplayName(), color: myColor() }, {
+      onJoined: function () { MULTI.connecting = false; updateAcctBadges(); if (R.modal === 'multi') renderMulti(); },
+      onPeers: onPeersUpdate,
+      onHostChange: onHostChanged,
+      onNeedState: function () { if (MULTI.host) broadcastState(true); },
+      onState: function (snap) { applyRemoteState(snap, false); },
+      onPose: applyRemotePose,
+      onIntent: hostApplyIntent,
+      onError: function (m) { MULTI.msg = m; if (R.modal === 'multi') renderMulti(); }
+    });
+    updateAcctBadges();
+    if (R.modal === 'multi') renderMulti();
+    return true;
+  }
+
+  function leaveRoom(silent) {
+    if (!MULTI.active) return;
+    if (MULTI.lastSnap) saveRoomLocal(MULTI.lastSnap, true);
+    if (MULTI.host) cloudRoomPush();
+    if (MULTI.net) { try { MULTI.net.leave(); } catch (e) {} }
+    if (MULTI.stateTimer) { clearInterval(MULTI.stateTimer); MULTI.stateTimer = null; }
+    clearChefs();
+    MULTI.active = false; MULTI.code = null; MULTI.net = null; MULTI.host = false; MULTI.hostId = null;
+    MULTI.peers = []; MULTI.poses = {}; MULTI.helds = {}; MULTI.lastSnap = null; MULTI.lastSnapAt = 0; MULTI.msg = ''; MULTI.gotSnap = false;
+    document.body.classList.remove('multi');
+    if (!silent) {
+      resetStateDefaults();
+      hasSave = loadSave();
+      rebuildWorldFromState();
+      R.player.x = 1.15; R.player.z = 3.45; R.player.yaw = 0.32; R.player.pitch = -0.05; R.player.vx = 0; R.player.vz = 0;
+      if (R.mode === 'play') showTitle();
+      if (R.modal === 'multi') renderMulti();
+    }
+    updateAcctBadges();
+  }
+
+  function enterMultiPlay() {
+    if (!MULTI.active) return;
+    A.unlock(); A.setMuted(!S.settings.sound);
+    R.modal = null; R.modalArg = null; R.confirmReset = false; R.celebrate = false;
+    modalEl.classList.add('hidden');
+    R.mode = 'play';
+    titleEl.classList.add('hidden'); hud.classList.remove('off');
+    document.body.classList.add('multi');
+    R.player.x = 1.15; R.player.z = 3.45; R.player.yaw = 0.32; R.player.pitch = -0.05; R.player.vx = 0; R.player.vz = 0;
+    R.spawnT = 3.2;
+    sfx('whoosh'); updateFocus(); updateHUD(0); updateAcctBadges();
+  }
+
+  function broadcastState(force) {
+    if (!MULTI.active || !MULTI.host || !MULTI.net || !MULTI.net.joined) return;
+    const now = performance.now();
+    const snap = serializeState();
+    if (MULTI.lastAck) { snap.ack = MULTI.lastAck; MULTI.lastAck = null; force = true; }
+    const body = JSON.stringify(snap);
+    // 바뀐 게 없으면 1.2초에 한 번만 (Realtime 메시지량 절약)
+    if (!force && MULTI.lastSnapBody === body && now - (MULTI.lastSnapSentAt || 0) < 1200) return;
+    MULTI.lastSnapBody = body; MULTI.lastSnapSentAt = now;
+    MULTI.rev++;
+    snap.rev = MULTI.rev; snap.from = MULTI.net.uid; snap.t = Date.now(); snap.players = MULTI.peers.length || 1;
+    MULTI.net.sendState(snap);
+    saveRoomLocal(snap);
+  }
+
+  function serializeState() {
+    const tables = [];
+    for (let t = 0; t < 6; t++) {
+      const T = R.tables[t], c = T.cust;
+      let cust = null;
+      if (c) cust = { ph: c.phase, x: +c.g.position.x.toFixed(2), z: +c.g.position.z.toFixed(2), ry: +c.g.rotation.y.toFixed(2), mood: c.mood || 'normal', bub: c.bub || null };
+      tables.push({ s: T.state, o: T.order, p: +T.patience.toFixed(3), e: +T.eatT.toFixed(2), d: T.dirtyOnTable ? 1 : 0, pay: T.pay | 0, tip: T.tip | 0, dish: T.dish || null, cust: cust });
+    }
+    const helds = {};
+    Object.keys(MULTI.helds).forEach(function (u) { helds[u] = MULTI.helds[u] || null; });
+    if (MULTI.net) helds[MULTI.net.uid] = R.held ? JSON.parse(JSON.stringify(R.held)) : null;
+    return {
+      S: { money: S.money, stage: S.stage, up: { speed: S.up.speed, interior: S.up.interior }, served: S.served, sat: +S.sat.toFixed(1), day: S.day, clock: +S.clock.toFixed(1), dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips },
+      burners: R.burners.map(function (b) { return { c: b.contents.slice(), ph: b.phase, rid: b.recipeId, pr: +b.progress.toFixed(3), cw: b.cookware, ms: b.missing }; }),
+      board: { i: R.board.item, ch: R.board.chops },
+      tables: tables,
+      spawnT: +R.spawnT.toFixed(2), firstOrder: R.firstOrder ? 1 : 0, helds: helds
+    };
+  }
+
+  function applyRemoteState(snap, force) {
+    if (!snap || !snap.S) return;
+    if (!force) {
+      if (MULTI.host) return;
+      if (MULTI.awaitSnapFrom && snap.from === MULTI.awaitSnapFrom) { MULTI.awaitSnapFrom = null; }
+      else if (snap.rev && snap.rev < MULTI.rev) return;
+    }
+    const firstSnap = !MULTI.gotSnap;
+    MULTI.gotSnap = true;
+    if (firstSnap && R.modal === 'multi') renderMulti(); // '상태 받는 중…' 버튼을 '▶ 영업 시작'으로
+    MULTI.rev = snap.rev || MULTI.rev;
+    const s = snap.S;
+    const stageChanged = (s.stage !== S.stage) || (s.up && (s.up.speed !== S.up.speed || s.up.interior !== S.up.interior));
+    S.money = Math.max(0, s.money | 0); S.served = Math.max(0, s.served | 0); S.sat = clamp(+s.sat || 0, 0, 100);
+    S.day = Math.max(1, s.day | 0); S.clock = clamp(+s.clock || 0, 0, 1440);
+    S.dailyServed = Math.max(0, s.dailyServed | 0); S.dailyRevenue = Math.max(0, s.dailyRevenue | 0); S.dailyTips = Math.max(0, s.dailyTips | 0);
+    S.stage = (s.stage === 2 || s.stage === 3) ? s.stage : 1;
+    if (s.up) { S.up.speed = s.up.speed | 0; S.up.interior = s.up.interior | 0; }
+    if (stageChanged) { world.buildStage(S.stage, S.up); for (let t = 0; t < 6; t++) R.tables[t]._dishKey = ''; }
+    R.spawnT = snap.spawnT != null ? +snap.spawnT : R.spawnT;
+    R.firstOrder = !!snap.firstOrder;
+    if (snap.burners) for (let i = 0; i < 3; i++) {
+      const nb = snap.burners[i]; if (!nb) continue; const B = R.burners[i];
+      B.contents = (nb.c || []).slice(); B.phase = nb.ph; B.recipeId = nb.rid; B.progress = +nb.pr || 0; B.cookware = nb.cw || 'pan'; B.missing = nb.ms || '';
+    }
+    if (snap.board) {
+      if (snap.board.i !== R.board.item || snap.board.ch !== R.board.chops) {
+        if (snap.board.ch > R.board.chops) world.playChop();
+        R.board.item = snap.board.i; R.board.chops = snap.board.ch;
+      }
+    }
+    for (let t = 0; t < 6; t++) {
+      const nt = snap.tables && snap.tables[t]; if (!nt) continue;
+      const T = R.tables[t];
+      T.state = nt.s; T.order = nt.o; T.patience = +nt.p || 0; T.eatT = +nt.e || 0; T.dirtyOnTable = !!nt.d; T.pay = nt.pay | 0; T.tip = nt.tip | 0; T.dish = nt.dish || null;
+      const wantDish = nt.d ? 'dirty' : (nt.dish ? JSON.stringify(nt.dish) : '');
+      if (T._dishKey !== wantDish) {
+        T._dishKey = wantDish;
+        if (nt.d) world.setTableDish(t, { id: 'dirty_plate' });
+        else if (nt.dish) world.setTableDish(t, nt.dish);
+        else world.setTableDish(t, null);
+      }
+      const cs = nt.cust;
+      let c = T.cust;
+      if (cs && !c) {
+        c = world.createCustomer(); c.phase = cs.ph; c.wp = 0; c.wps = []; c.tut = false;
+        c.g.position.set(cs.x, cs.ph === 'seated' ? -0.1 : 0, cs.z); c.g.rotation.y = cs.ry || 0;
+        if (cs.ph === 'seated') c.legs.forEach(function (l) { l.visible = false; });
+        c._seated = cs.ph === 'seated'; c._bubKey = '';
+        R.custs.push(c); T.cust = c; T.lastDrawn = -1;
+      }
+      if (!cs && c) {
+        const i = R.custs.indexOf(c); if (i >= 0) R.custs.splice(i, 1);
+        try { c.dispose(); } catch (e) {}
+        T.cust = null;
+      }
+      if (cs && c) {
+        c.rx = cs.x; c.rz = cs.z; c.rry = cs.ry || 0; c.rphase = cs.ph; c.phase = cs.ph;
+        const seated = cs.ph === 'seated';
+        if (c._seated !== seated) { c._seated = seated; c.legs.forEach(function (l) { l.visible = !seated; }); if (seated) c.g.position.y = -0.1; }
+        if (c.setMood) c.setMood(cs.mood || 'normal');
+        const bk = cs.bub ? JSON.stringify(cs.bub) : '';
+        if (bk !== c._bubKey) { c._bubKey = bk; if (cs.bub) c.setBubble(cs.bub); else c.setBubble(null); }
+        if (seated) { c.g.position.x = cs.x; c.g.position.z = cs.z; c.g.position.y = -0.1; c.g.rotation.y = cs.ry || 0; }
+      }
+    }
+    // 내가 든 것 / 남이 든 것
+    if (snap.helds && MULTI.net) {
+      const myUid = MULTI.net.uid;
+      let ackMine = false;
+      if (snap.ack && snap.ack.from === myUid && snap.ack.id === MULTI.awaitAckId) {
+        MULTI.awaitAckId = 0; MULTI.heldGuardUntil = 0; ackMine = true;
+      }
+      if (ackMine) {
+        const h = snap.helds[myUid]; R.held = h ? Object.assign({}, h) : null;
+      } else if (performance.now() >= MULTI.heldGuardUntil && Object.prototype.hasOwnProperty.call(snap.helds, myUid)) {
+        const h = snap.helds[myUid];
+        const cur = R.held ? JSON.stringify(R.held) : '';
+        const nxt = h ? JSON.stringify(h) : '';
+        if (cur !== nxt) R.held = h ? Object.assign({}, h) : null;
+      }
+      Object.keys(snap.helds).forEach(function (u) { if (u !== myUid) MULTI.helds[u] = snap.helds[u]; });
+    }
+    R.orderDirty = true;
+    if (R.mode === 'play' && !R.modal) updateFocus();
+  }
+
+  function applyRemotePose(msg) {
+    if (!msg || !msg.from) return;
+    const myUid = MULTI.net ? MULTI.net.uid : null;
+    if (msg.from === myUid) return;
+    MULTI.poses[msg.from] = { x: +msg.x || 0, z: +msg.z || 0, yaw: +msg.yaw || 0, moving: !!msg.m, held: msg.held || null, name: msg.name, color: msg.color, t: performance.now() };
+    if (MULTI.host) MULTI.helds[msg.from] = msg.held || null;
+    const chef = ensureChef(msg.from, MULTI.poses[msg.from]);
+    if (msg.name && chef.name !== msg.name) chef.setName(msg.name);
+    chef.setTarget(+msg.x || 0, +msg.z || 0, +msg.yaw || 0, !!msg.m, msg.held || null);
+  }
+
+  function sendIntent(a, idx) {
+    if (!MULTI.active || !MULTI.net || MULTI.host) return;
+    const id = ++MULTI.intentSeq;
+    MULTI.awaitAckId = id;
+    MULTI.net.sendIntent({ id: id, a: a, i: idx | 0, held: R.held ? Object.assign({}, R.held) : null });
+    const btn = $('btnAct'); if (btn) { btn.classList.remove('nope'); void btn.offsetWidth; }
+  }
+
+  function hostApplyIntent(from, it) {
+    if (!MULTI.active || !MULTI.host || !it) return;
+    const myHeld = R.held;
+    R.held = it.held ? Object.assign({}, it.held) : null;
+    try {
+      if (it.a === 'stove') {
+        const a = stoveAction(it.i | 0); if (a && a.ok) a.run();
+      } else if (it.a === 'board') {
+        const a = boardAction(); if (a && a.ok) a.run();
+      } else if (it.a === 'table') {
+        const a = tableAction(it.i | 0); if (a && a.ok) a.run();
+      } else if (it.a === 'buyStage') { buyStage(false, true); }
+      else if (it.a === 'buyUp') { buyUpgrade(it.id, true); }
+      else if (it.a === 'nextDay') { nextDay(true); }
+    } catch (e) {}
+    MULTI.helds[from] = R.held ? Object.assign({}, R.held) : null;
+    R.held = myHeld;
+    MULTI.lastAck = { id: it.id | 0, from: from };
+    broadcastState(true);
+    updateFocus();
+  }
+
+  function cloudRoomPush() {
+    if (!MULTI.active || !MULTI.host || MULTI.cloudOff || MULTI.cloudBusy || !MULTI.lastSnap) return;
+    if (AUTH.cloudState() !== 'ok') return; // 클라우드 저장이 확인된 경우에만 방 상태를 서버에도 보관
+    MULTI.cloudBusy = true;
+    AUTH.roomSync(MULTI.code, myDisplayName(), Math.max(1, MULTI.peers.length), true, MULTI.lastSnap, ACCT.signedIn ? ACCT.username : null).then(function (res) {
+      MULTI.cloudBusy = false;
+      if (res && res.ok) { /* ok */ }
+      else if (AUTH.cloudState() === 'unavailable') MULTI.cloudOff = true;
+    });
+  }
+  function cloudRoomTick(dt) {
+    if (!MULTI.active || !MULTI.host || MULTI.cloudOff) return;
+    if (AUTH.cloudState() !== 'ok') return; // 클라우드 저장이 확인된 경우에만 방 상태를 서버에도 보관
+    MULTI.cloudT += dt;
+    if (MULTI.cloudT < 6) return;
+    MULTI.cloudT = 0;
+    cloudRoomPush();
+  }
+
+  function autoNextDay() {
+    S.day += 1; S.clock = 0; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    world.buildStage(S.stage, S.up);
+    initRuntime();
+    R.held = null; R.washT = 0; R.washBackup = null;
+    R.spawnT = 4.0; R.firstOrder = S.served === 0;
+    if (world.setTimeOfDay) world.setTimeOfDay(S.clock, true);
+    flash(); updateFocus();
+  }
+
   /* ---------- 모달 액션 ---------- */
   function openPicker(src) {
     openModal('picker', src === 'shelf' ? 'shelf' : 'fridge');
@@ -1056,12 +1776,13 @@
   function pickItem(id) {
     const it = D.RAW[id];
     if (!it || it.stage > S.stage) return;
-    R.held = { id: id };
+    setHeld({ id: id });
     sfx('fridge'); sfx('pick');
     closeModal();
   }
 
-  function buyStage(force) {
+  function buyStage(force, remote) {
+    if (MULTI.active && !MULTI.host && !remote) { sendIntent('buyStage'); return; }
     const next = D.STAGES[S.stage + 1];
     if (!next) return;
     if (!force) {
@@ -1075,10 +1796,11 @@
     R.celebrate = true;
     sfx('upgrade');
     saveNow(); pulseMoney();
-    renderShop();
+    if (R.modal === 'shop') renderShop();
     flash();
   }
-  function buyUpgrade(id) {
+  function buyUpgrade(id, remote) {
+    if (MULTI.active && !MULTI.host && !remote) { sendIntent('buyUp', id); return; }
     const u = D.UPGRADES[id]; if (!u) return;
     const lv = S.up[id]; if (lv >= u.max) return;
     const price = u.cost[lv];
@@ -1086,12 +1808,13 @@
     S.money -= price; S.up[id] = lv + 1;
     world.buildStage(S.stage, S.up);
     // 테이블 상태 유지: 가구만 다시 만들고 런타임은 그대로 (빈 접시 표시만 복원)
-    for (let t = 0; t < 6; t++) { if (R.tables[t].dirtyOnTable && R.tables[t].state === 'dirty') world.setTableDish(t, { id: 'dirty_plate' }); }
-    sfx('upgrade'); pulseMoney(); saveNow(); renderShop(); flash();
+    for (let t = 0; t < 6; t++) { if (R.tables[t].dirtyOnTable && R.tables[t].state === 'dirty') world.setTableDish(t, { id: 'dirty_plate' }); else if (R.tables[t].dish) world.setTableDish(t, R.tables[t].dish); }
+    sfx('upgrade'); pulseMoney(); saveNow(); if (R.modal === 'shop') renderShop(); flash();
   }
   function doReset() {
     if (TUT.active) return; // 튜토리얼 중에는 진짜 저장을 지우지 않는다
-    try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+    if (MULTI.active) return; // 멀티 방에서는 방장만 방을 새로 시작할 수 있고, 저장 초기화는 막아 둔다
+    try { localStorage.removeItem(currentSaveKey()); } catch (e) {}
     S.money = 0; S.stage = 1; S.up = { speed: 0, interior: 0 }; S.served = 0; S.sat = 70;
     S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
     hasSave = false; R.firstOrder = true;
@@ -1100,11 +1823,12 @@
     R.held = null; R.modal = null; R.confirmReset = false;
     modalEl.classList.add('hidden');
     R.player.x = 1.15; R.player.z = 3.45; R.player.yaw = 0.32; R.player.pitch = -0.05;
-    saveNow();
+    saveNow(); cloudDirty = true;
     sfx('whoosh');
     updateFocus();
   }
   function doDev(what) {
+    if (MULTI.active && !MULTI.host) return; // 멀티 참여자는 개발자 도구 사용 불가
     if (what === 'money') { addMoney(1000, R.player.x, 1.7, R.player.z - 0.6, ''); sfx('cash'); }
     else if (what === 'spawn') { const ok = spawnCustomer(); if (!ok) sfx('error'); sfx('pick'); }
     else if (what === 'cook') { for (let i = 0; i < 3; i++) { const B = R.burners[i]; if (B.phase === 'cook') B.progress = 0.66; } }
@@ -1157,12 +1881,70 @@
     else if (act === 'tutRetry') { retryTutorial(); }
     else if (act === 'closeDay') { openDayClose(); }
     else if (act === 'nextDay') { nextDay(); }
+    else if (act === 'openAccount') { openModal('account'); }
+    else if (act === 'openMulti') { openModal('multi'); }
+    else if (act === 'multiFromAcct') { openModal('multi'); }
+    else if (act === 'acctTab') { ACCT.tab = el.getAttribute('data-tab') || 'login'; ACCT.msg = ''; ACCT.msgKind = ''; renderAccount(); }
+    else if (act === 'acctLogin') { acctLogin(); }
+    else if (act === 'acctRegister') { acctRegister(); }
+    else if (act === 'acctLogout') { acctLogout(); }
+    else if (act === 'acctGuest') { acctGuest(); }
+    else if (act === 'acctSyncNow') { acctCloudNow(); }
+    else if (act === 'multiCreate') {
+      let code = String(1000 + Math.floor(Math.random() * 9000));
+      enterRoom(code, { create: true });
+    }
+    else if (act === 'multiJoin') {
+      const inp = $('multiCode');
+      const code = inp ? String(inp.value || '').replace(/\D/g, '') : '';
+      if (code.length !== 4) { MULTI.msg = '4자리 숫자 방 코드를 입력해 주세요'; renderMulti(); return; }
+      enterRoom(code, { create: false });
+    }
+    else if (act === 'multiJoinCode') { enterRoom(el.getAttribute('data-code') || '', { create: false }); }
+    else if (act === 'multiGuest') {
+      // 게스트 입장: 열려 있는 공개 방이 있으면 바로 참가, 없으면 새 방을 만들며 게스트로 입장
+      if (ACCT.signedIn) { /* 계정으로 로그인돼 있어도 게스트 입장은 계정 이름 그대로 */ }
+      AUTH.setGuestFlag(true);
+      const quick = function () { enterRoom(String(1000 + Math.floor(Math.random() * 9000)), { create: true }); };
+      if (AUTH.cloudState() !== 'ok') { quick(); return; }
+      MULTI.msg = '공개 방 찾는 중…'; renderMulti();
+      AUTH.roomsList().then(function (res) {
+        if (R.modal !== 'multi' || MULTI.active) return;
+        const rooms = (res && res.ok && res.rooms) ? res.rooms.filter(function (r) { return (+r.players || 1) < 6; }) : [];
+        if (rooms.length) enterRoom(String(rooms[0].code), { create: false });
+        else quick();
+      });
+    }
+    else if (act === 'multiRefresh') {
+      if (AUTH.cloudState() === 'unavailable') {
+        const el = $('multiList');
+        if (el) el.innerHTML = '<div class="multi-empty">공개 방 목록은 Supabase SQL(<b>cook_schema.sql</b>)을 실행하면 켜져요. 지금은 4자리 코드로 직접 참가하면 돼요!</div>';
+      } else { MULTI.roomListBusy = false; fetchRoomList(); }
+    }
+    else if (act === 'multiEnter') { enterMultiPlay(); }
+    else if (act === 'multiLeave') { leaveRoom(false); }
+    else if (act === 'multiClose') { if (R.mode === 'play') { R.modal = null; R.modalArg = null; modalEl.classList.add('hidden'); updateFocus(); } else enterMultiPlay(); }
+  }
+  function onPanelKey(e) {
+    if (e.key !== 'Enter') return;
+    const id = e.target && e.target.id;
+    if (id === 'acctPass' || id === 'acctUser' || id === 'acctNick') {
+      e.preventDefault();
+      if (ACCT.tab === 'register') acctRegister(); else acctLogin();
+    } else if (id === 'multiCode') {
+      e.preventDefault();
+      const code = String(e.target.value || '').replace(/\D/g, '');
+      if (code.length === 4) enterRoom(code, { create: false });
+    }
   }
   function onPanelInput(e) {
     if (e.target && e.target.id === 'sensRange') {
       S.settings.sens = clamp(+e.target.value || 1, 0.5, 2);
       const v = $('sensVal'); if (v) v.textContent = S.settings.sens.toFixed(2) + '×';
       saveSoon();
+    } else if (e.target && e.target.id === 'multiCode') {
+      const v = String(e.target.value || '').replace(/\D/g, '').slice(0, 4);
+      if (v !== e.target.value) e.target.value = v;
     }
   }
 
@@ -1181,6 +1963,7 @@
   }
   function startGame() {
     if (R.mode === 'play' || TUT.active) return;
+    if (MULTI.active) { enterMultiPlay(); return; }
     A.unlock();
     A.setMuted(!S.settings.sound);
     R.mode = 'play';
@@ -1196,6 +1979,7 @@
     hud.classList.add('off');
     titleEl.classList.remove('hidden');
     refreshTitle();
+    updateAcctBadges();
   }
 
   /* =====================================================
@@ -1291,6 +2075,7 @@
     R.orderDirty = true;
   }
   function startTutorial() {
+    if (MULTI.active) leaveRoom(true); // 튜토리얼은 1인 연습 — 방에서 나온다
     A.unlock();
     A.setMuted(!S.settings.sound);
     if (!TUT.active) { TUT.snap = cloneSnap(); TUT.active = true; } // 최초 진입 시 실제 저장 상태 스냅샷
@@ -1410,6 +2195,11 @@
      ===================================================== */
   function bindInput() {
     window.addEventListener('keydown', function (e) {
+      const tg = e.target;
+      if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA')) {
+        if (e.code === 'Escape') { e.preventDefault(); closeModal(); }
+        return;
+      }
       if (e.code === 'Tab') { e.preventDefault(); if (R.mode === 'play') { if (R.modal === 'shop') closeModal(); else openModal('shop'); } return; }
       if (e.code === 'Escape') { if (R.modal) { e.preventDefault(); closeModal(); } return; }
       if (e.code === 'KeyR') {
@@ -1474,7 +2264,7 @@
       e.preventDefault();
       if (R.mode !== 'play' || R.modal || !R.held) return;
       sfx('put'); world.floatText('🗑 버림', R.player.x, 1.4, R.player.z - 0.5, '#ffd9b0');
-      R.held = null; updateFocus();
+      setHeld(null); updateFocus();
     });
     $('btnShop').addEventListener('click', function () { if (R.modal === 'shop') closeModal(); else openModal('shop'); });
     $('btnBook').addEventListener('click', function () { if (R.modal === 'book') closeModal(); else openModal('book'); });
@@ -1486,11 +2276,17 @@
     modalEl.addEventListener('pointerdown', function (e) { if (e.target === modalEl) closeModal(); });
     panelBody.addEventListener('click', onPanelClick);
     panelBody.addEventListener('input', onPanelInput);
+    panelBody.addEventListener('keydown', onPanelKey);
     $('btnStart').addEventListener('click', startGame);
     $('btnTitleHelp').addEventListener('click', function () { openModal('help'); });
     $('btnTitleSet').addEventListener('click', function () { openModal('settings'); });
     $('devChip').addEventListener('click', function () { openModal('dev'); });
     $('btnDevTools').addEventListener('click', function () { openModal('dev'); });
+    const tAcct = $('titleAcct'); if (tAcct) tAcct.addEventListener('click', function () { openModal('account'); });
+    const bAcct = $('btnTitleAccount'); if (bAcct) bAcct.addEventListener('click', function () { openModal('account'); });
+    const bMulti = $('btnTitleMulti'); if (bMulti) bMulti.addEventListener('click', function () { openModal('multi'); });
+    const hAcct = $('hudAcct'); if (hAcct) hAcct.addEventListener('click', function () { openModal('account'); });
+    const hMulti = $('hudMulti'); if (hMulti) hMulti.addEventListener('click', function () { openModal('multi'); });
   }
 
   /* =====================================================
@@ -1562,6 +2358,28 @@
     forceStage: function (n) { S.stage = n; world.buildStage(n, S.up); initRuntime(); R.held = null; saveNow(); },
     showTitle: showTitle,
     saveNow: saveNow,
+    account: {
+      state: function () { return { signedIn: ACCT.signedIn, username: ACCT.username, cloudState: AUTH.cloudState(), cloudTxt: ACCT.cloudTxt }; },
+      login: function (u, p) { return AUTH.login(u, p).then(function (res) { if (res && res.ok) afterAuthChange(); return res; }); },
+      logout: function () { acctLogout(); },
+      guest: function () { acctGuest(); }
+    },
+    multi: {
+      state: function () {
+        return {
+          active: MULTI.active, code: MULTI.code, host: MULTI.host, hostId: MULTI.hostId, myUid: MULTI.net ? MULTI.net.uid : null,
+          joined: !!(MULTI.net && MULTI.net.joined), connected: !!(MULTI.net && MULTI.net.connected),
+          peers: MULTI.peers.map(function (p) { return { uid: p.uid, name: p.name, host: p.host, me: p.me }; }),
+          rev: MULTI.rev, chefs: Object.keys(MULTI.chefs), gotSnap: !!MULTI.gotSnap,
+          helds: JSON.parse(JSON.stringify(MULTI.helds || {})), msg: MULTI.msg, lastSnapAt: MULTI.lastSnapAt,
+          log: (MULTI.net && MULTI.net.debugLog) ? MULTI.net.debugLog.slice() : []
+        };
+      },
+      enter: enterRoom,
+      leave: function () { leaveRoom(false); },
+      play: enterMultiPlay,
+      snapshot: function () { return serializeState(); }
+    },
     gl: function () { return { textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries, programs: renderer.info.programs ? renderer.info.programs.length : 0, calls: R.calls }; },
     _world: function () { return world; }
   };
@@ -1586,6 +2404,7 @@
     camera.rotation.order = 'YXZ';
     scene.add(camera);
 
+    syncAccountState();
     hasSave = loadSave();
     R.firstOrder = S.served === 0;
     world = window.LSKWorld.create(THREE, scene);
@@ -1598,6 +2417,7 @@
     A.setMuted(!S.settings.sound);
     bindInput();
     showTitle();
+    updateAcctBadges();
 
     window.addEventListener('resize', function () {
       const w = window.innerWidth, h = window.innerHeight;
@@ -1605,7 +2425,13 @@
       renderer.setSize(w, h, false);
     });
     document.addEventListener('visibilitychange', function () { last = performance.now(); });
-    window.addEventListener('beforeunload', saveNow);
+    window.addEventListener('beforeunload', function () {
+      if (MULTI.active) {
+        if (MULTI.lastSnap) saveRoomLocal(MULTI.lastSnap);
+        try { if (MULTI.net) MULTI.net.sendBye(); } catch (e) {}
+      }
+      saveNow();
+    });
 
     let last = performance.now();
     let fpsAcc = 0, fpsN = 0, infoT = 0;
@@ -1614,14 +2440,41 @@
       let dt = (now - last) / 1000; last = now;
       if (!(dt > 0)) dt = 0.016;
       if (dt > 0.06) dt = 0.06;
-      if (R.mode === 'play' && !R.modal) simulate(dt);
+      if (R.mode === 'play' && !R.modal) {
+        if (MULTI.active && !MULTI.host) simulateClient(dt); else simulate(dt);
+      }
       world.setHeld(R.held);
       world.setBoard(null, R.board.item === 'green_onion', R.board.item === 'chopped_onion');
       world.syncBurners(R.burners);
+      world.setLabelsVisible(!!(TUT.active && !TUT.done)); // 이름표는 튜토리얼 모드에서만 (v1.1.0)
       world.update(dt, now / 1000);
       world.setTimeOfDay(S.clock);
       updateCamera(dt, now);
       if (R.mode === 'play') updateHUD(dt);
+      // 멀티: 내 위치·든 것 전송 / 방장은 상태 스냅샷 전송 / 다른 셰프 아바타 갱신
+      if (MULTI.active && MULTI.net) {
+        MULTI.poseT += dt;
+        if (MULTI.poseT >= 0.14 && MULTI.net.joined) {
+          const pose = {
+            x: +R.player.x.toFixed(2), z: +R.player.z.toFixed(2), yaw: +R.player.yaw.toFixed(2),
+            m: (Math.hypot(R.player.vx, R.player.vz) > 0.35) ? 1 : 0,
+            held: R.held ? { id: R.held.id, quality: R.held.quality, recipe: R.held.recipe } : null
+          };
+          const pk = JSON.stringify(pose);
+          // 가만히 있으며 거의 같으면 1.6초에 한 번만 (움직이거나 들고 있는 것이 바뀌면 바로)
+          if (pk !== MULTI.lastPoseKey || (performance.now() - (MULTI.lastPoseSentAt || 0)) > 1600) {
+            MULTI.lastPoseKey = pk; MULTI.lastPoseSentAt = performance.now(); MULTI.poseT = 0;
+            MULTI.net.sendPose(pose);
+          }
+        }
+        if (MULTI.host) {
+          MULTI.stateT += dt;
+          if (MULTI.stateT >= 0.22) { MULTI.stateT = 0; broadcastState(); }
+        }
+        Object.keys(MULTI.chefs).forEach(function (u) { MULTI.chefs[u].update(dt); });
+        cloudRoomTick(dt);
+      }
+      cloudTick(dt);
       renderer.render(scene, camera);
       R.calls = renderer.info.render.calls;
       R.tris = renderer.info.render.triangles;
