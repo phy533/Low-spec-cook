@@ -1,6 +1,7 @@
 /* =====================================================
-   저사양 키친 — 게임 로직 (ALPHA v1.0.0)
+   저사양 키친 — 게임 로직 (ALPHA v1.0.1)
    1인칭 이동 · 조리 상태 기계 · 손님 AI · 가게 확장 · 저장 · 개발자 모드
+   + 튜토리얼 모드(저장과 분리된 7단계 연습) · 레시피북
    ===================================================== */
 (function () {
   'use strict';
@@ -9,10 +10,13 @@
 
   const SAVE_KEY = 'lsk_save_v1';
   const PR = 0.27; // 플레이어 충돌 반지름
+  const DAY_START_MIN = 540;   // 09:00 — 새 게임 시작 시각
+  const CLOCK_MIN_PER_SEC = 6; // 한 게임 시간 = 10초 → 하루 24시간 = 4분 (부드러운 24시간 사이클)
 
   /* ---------- 저장/설정 상태 ---------- */
   const S = {
     money: 0, stage: 1, up: { speed: 0, interior: 0 }, served: 0, sat: 70,
+    day: 1, clock: DAY_START_MIN, dailyServed: 0, dailyRevenue: 0, dailyTips: 0,
     settings: { sound: true, sens: 1, dev: false }
   };
   let hasSave = false;
@@ -22,10 +26,27 @@
     mode: 'title', modal: null, modalArg: null, shopTab: 'stage', confirmReset: false, celebrate: false,
     player: { x: 1.15, z: 3.45, yaw: 0.32, pitch: -0.05, vx: 0, vz: 0, bob: 0, stepAcc: 0, bobAmt: 0 },
     held: null,
-    burners: [], board: { item: null, chops: 0 }, pass: [null, null, null], tables: [], custs: [],
+    burners: [], board: { item: null, chops: 0 }, tables: [], custs: [],
     spawnT: 4.5, time: 0, action: null, station: null, washT: 0, washBackup: null, firstOrder: true,
     fps: 60, calls: 0, tris: 0, orderDirty: true
   };
+
+  /* ---------- 튜토리얼 모드 상태 (진짜 저장은 건드리지 않는 연습 샌드박스) ---------- */
+  const TUT_RING = { x: 0.6, z: 1.72 };
+  const TUT_STEPS = [
+    { ic: '🚶', title: '이동하기', sub: '조이스틱·WASD로 빛나는 원까지 걸어가요 (드래그=둘러보기)' },
+    { ic: '🥚', title: '냉장고에서 계란 꺼내기', sub: '냉장고 앞에서 [냉장고 열기] → 🥚 계란 고르기' },
+    { ic: '🔥', title: '화구 1에 올리기', sub: '화구 1 앞에서 [🍳 프라이팬에 올리기]' },
+    { ic: '🍽️', title: '깨끗한 접시 집기', sub: '접시 선반 앞에서 [🍽️ 깨끗한 접시 집기]' },
+    { ic: '🍳', title: '딱 좋음! 타이밍에 접시에 담기', sub: '' },
+    { ic: '🙋', title: '손님에게 서빙하기', sub: '테이블 1 앞에서 [🙋 서빙하기]' },
+    { ic: '🧽', title: '빈 접시 치우기 → 개수대 설거지', sub: '' }
+  ];
+  const TUT_DONE_LIST = [
+    '🚶 이동하기', '🥚 냉장고에서 계란 꺼내기', '🔥 화구 1에 올리기', '🍽️ 깨끗한 접시 집기',
+    '🍳 딱 좋음! 타이밍에 접시에 담기', '🙋 손님에게 서빙하기', '🧽 빈 접시 치우기 · 🚰 개수대 설거지'
+  ];
+  const TUT = { active: false, done: false, step: 0, snap: null, sawDirty: false, washed: false, expect: null };
 
   let THREE, scene, camera, renderer, world;
   let canvas, boot, hud, modalEl, panelTitle, panelBody, titleEl;
@@ -35,6 +56,18 @@
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
   function fmt(n) { return Math.round(n).toLocaleString('ko-KR'); }
   function money(n) { return '₩' + fmt(n); }
+  function fmtClock(mins) {
+    const t = ((Math.floor(mins) % 1440) + 1440) % 1440;
+    const h = Math.floor(t / 60), m = t % 60;
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
+  function clockIcon(mins) {
+    const t = ((mins % 1440) + 1440) % 1440;
+    if (t >= 1170 || t < 300) return '🌙';      // 19:30–05:00 밤
+    if (t >= 1020) return '🌇';                 // 17:00–19:30 노을
+    if (t < 420) return '🌅';                   // 05:00–07:00 새벽
+    return '☀';                                 // 07:00–17:00 낮
+  }
   function lerpAngle(a, b, t) {
     let d = b - a; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
     return a + d * t;
@@ -62,6 +95,11 @@
       S.up.interior = clamp(Math.floor(+((o.up || {}).interior) || 0), 0, D.UPGRADES.interior.max);
       S.served = Math.max(0, Math.floor(+o.served || 0));
       S.sat = clamp(+o.sat == null ? 70 : +o.sat, 0, 100);
+      S.day = Math.max(1, Math.floor(+o.day || 1));
+      S.clock = clamp(o.clock == null ? DAY_START_MIN : +o.clock, 0, 1440);
+      S.dailyServed = Math.max(0, Math.floor(+o.dailyServed || 0));
+      S.dailyRevenue = Math.max(0, Math.floor(+o.dailyRevenue || 0));
+      S.dailyTips = Math.max(0, Math.floor(+o.dailyTips || 0));
       const st = o.settings || {};
       S.settings.sound = st.sound !== false;
       S.settings.sens = clamp(+st.sens || 1, 0.5, 2);
@@ -70,9 +108,12 @@
     } catch (e) { return false; }
   }
   function saveNow() {
+    if (TUT.active) return; // 튜토리얼 연습 중에는 실제 저장(localStorage)을 절대 건드리지 않는다
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify({
-        v: 1, money: S.money, stage: S.stage, up: S.up, served: S.served, sat: S.sat, settings: S.settings
+        v: 1, money: S.money, stage: S.stage, up: S.up, served: S.served, sat: S.sat,
+        day: S.day, clock: Math.round(S.clock), dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips,
+        settings: S.settings
       }));
     } catch (e) {}
   }
@@ -88,11 +129,9 @@
     clearCustomers();
     R.burners = [0, 1, 2].map(function () { return { contents: [], phase: 'empty', recipeId: null, progress: 0, cookware: 'pan', missing: '' }; });
     R.board = { item: null, chops: 0 };
-    R.pass = [null, null, null];
     R.tables = [0, 1, 2, 3, 4, 5].map(function (i) {
       return { idx: i, state: 'idle', order: null, patience: 1, eatT: 0, cust: null, dirtyOnTable: false, pay: 0, tip: 0, bubbleT: 0, lastDrawn: -1 };
     });
-    for (let i = 0; i < 3; i++) world.setPassItem(i, null);
     for (let t = 0; t < 6; t++) world.setTableDish(t, null);
     R.spawnT = 4.0;
     R.action = null; R.station = null;
@@ -203,7 +242,8 @@
       const rec = D.recipeById(B.recipeId);
       const dishWord = rec.cookware === 'pot' ? '그릇' : '접시';
       if (hid === 'plate') {
-        if (B.progress >= 0.3) return { ok: true, icon: '🍽️', text: dishWord + '에 담기', hint: rec.icon + ' ' + rec.name + ' · ' + D.cookStatus(B.progress).text, run: function () { plateDish(idx); } };
+        const minPlate = (TUT.active && B.recipeId === 'fried_egg') ? D.THRESH.RAW_END : 0.3;
+        if (B.progress >= minPlate) return { ok: true, icon: '🍽️', text: dishWord + '에 담기', hint: rec.icon + ' ' + rec.name + ' · ' + D.cookStatus(B.progress).text, run: function () { plateDish(idx); } };
         return { ok: false, icon: '🍽️', text: dishWord + '에 담기', hint: '아직 덜 익었어요 — 조금 더!', passive: true };
       }
       return { ok: false, icon: '🔥', text: '조리 중…', hint: rec.icon + ' ' + rec.name + ' · ' + D.cookStatus(B.progress).text, passive: true };
@@ -251,21 +291,14 @@
     return { ok: false, icon: '🔪', text: '도마가 비어 있어요', hint: '🌿 대파를 올려 보세요', passive: true };
   }
 
-  function passAction(i) {
-    const it = R.pass[i], held = R.held;
-    if (it && !held) return { ok: true, icon: D.ITEMS[it.id].icon, text: itemName(it) + ' 집기', run: function () { R.held = it; R.pass[i] = null; sfx('pick'); } };
-    if (!it && held) return { ok: true, icon: '🍽️', text: '배식대에 내려놓기', hint: itemName(held), run: function () { R.pass[i] = held; R.held = null; sfx('put'); } };
-    if (it && held) return { ok: false, icon: '🍽️', text: '배식대 ' + (i + 1), hint: '이미 사용 중이에요', passive: true };
-    return { ok: false, icon: '🍽️', text: '빈 배식대', hint: '물건을 잠시 올려 둘 수 있어요', passive: true };
-  }
-
   function doWash() {
     if (!R.held || R.held.id !== 'dirty_plate' || R.washT > 0) return;
     R.washT = 0.75;
     R.washBackup = R.held;
     R.held = null;
     sfx('wash');
-    world.floatText('💧 설거지 중…', -2.35, 1.45, 0.55, '#bfe8ff');
+    const sp = world.sinkPos;
+    world.floatText('💧 설거지 중…', sp.x, 1.45, sp.z + 0.42, '#bfe8ff');
   }
 
   function tableAction(t) {
@@ -310,7 +343,6 @@
       case 'sink':
         if (hid === 'dirty_plate') return { ok: true, icon: '🚰', text: '설거지하기', hint: '빈 접시 → 깨끗한 접시', run: doWash };
         return { ok: false, icon: '🚰', text: '개수대', hint: '더러운 접시를 들고 오세요', passive: true };
-      case 'pass': return passAction(st.idx);
       case 'table': return tableAction(st.idx);
     }
     return null;
@@ -385,7 +417,7 @@
     const tipBoost = stageDef().tipBonus + S.up.interior * 0.06;
     if (match) {
       pay = Math.round(rec.price * qm.pay);
-      if (qm.tip && T.patience >= 0.55) tip = Math.round(rec.price * 0.15 * (1 + tipBoost));
+      if (qm.tip && T.patience >= 0.45) tip = Math.round(rec.price * 0.15 * (1 + tipBoost)); // v1.0.1: 인내심 70~78초 기준 45% 남으면 팁
       satDelta = qm.sat + (tip > 0 ? 1 : 0);
       if (q === 'perfect') { reaction = tip > 0 ? { icon: '😋', text: '최고! 팁이에요' } : { icon: '😋', text: '맛있어요!' }; tone = 'gold'; }
       else if (q === 'good') { reaction = { icon: '🙂', text: '괜찮네요' }; }
@@ -396,10 +428,11 @@
       reaction = { icon: '😕', text: '이게 아니에요…' };
     }
     S.sat = clamp(S.sat + satDelta, 0, 100);
-    T.state = 'eating'; T.eatT = 2.7; T.pay = pay; T.tip = tip; T.lastDrawn = -1;
+    T.state = 'eating'; T.eatT = (TUT.active && T.tut) ? 2.0 : 2.7; T.pay = pay; T.tip = tip; T.lastDrawn = -1;
     R.held = null;
     const T2 = R.tables[t];
     if (T2.cust) T2.cust.setBubble({ mode: 'reaction', icon: reaction.icon, text: reaction.text, tone: tone });
+    if (T2.cust && T2.cust.setMood) T2.cust.setMood(match && (q === 'perfect' || q === 'good') ? 'happy' : 'impatient');
     world.setTableDish(t, { id: 'dish_' + dish.recipe, recipe: dish.recipe, quality: dish.quality });
     sfx('bell');
     if (!match || q !== 'perfect') sfx('error');
@@ -414,12 +447,14 @@
     if (total > 0) {
       addMoney(total, pos.x, 1.55, pos.z + 0.1, T.tip > 0 ? '팁 포함 ' : '');
       S.served++;
+      if (!TUT.active) { S.dailyServed++; S.dailyRevenue += T.pay; S.dailyTips += T.tip; } // 오늘의 정산용 (튜토리얼 샌드박스 제외)
       if (T.tip > 0) world.floatText('팁 +₩' + fmt(T.tip), pos.x, 1.95, pos.z - 0.2, '#a8f0c0');
       sfx('cash');
     }
     world.setTableDish(t, null);
     T.dirtyOnTable = true;
     world.setTableDish(t, { id: 'dirty_plate' });
+    if (T.cust && T.cust.setMood) T.cust.setMood('happy');
     // 손님 퇴장
     startLeaving(t, true);
     T.state = 'leaving';
@@ -432,6 +467,7 @@
     S.sat = clamp(S.sat - 2, 0, 100);
     world.floatText('😠 시간 초과…', world.tablePos(t).x, 1.6, world.tablePos(t).z, '#ff9a8a');
     if (T.cust) T.cust.setBubble({ mode: 'reaction', icon: '😠', text: '너무 늦었어요!', tone: 'coral' });
+    if (T.cust && T.cust.setMood) T.cust.setMood('impatient');
     T.order = null; T.state = 'leaving';
     startLeaving(t, false);
     sfx('error');
@@ -522,7 +558,7 @@
         const w = c.wps[c.wp];
         const dx = w.x - c.g.position.x, dz = w.z - c.g.position.z;
         const d = Math.sqrt(dx * dx + dz * dz);
-        const step = 1.95 * dt;
+        const step = (c.tut ? 3.3 : 1.95) * dt;
         if (d <= step) {
           c.g.position.x = w.x; c.g.position.z = w.z; c.wp++;
           if (c.wp >= c.wps.length) onCustomerArrived(t);
@@ -533,6 +569,7 @@
           c.g.rotation.y = lerpAngle(c.g.rotation.y, ty, Math.min(1, dt * 9));
         }
       }
+      if (c.animate) c.animate(dt, c.wp < c.wps.length);
     }
   }
 
@@ -553,6 +590,7 @@
             patience: T.patience, tone: T.state === 'ordering' ? 'coral' : 'teal'
           });
         }
+        if (c.setMood) c.setMood(T.patience < 0.3 ? 'impatient' : 'normal'); // 기다리다 지치면 짜증난 표정
       }
     }
   }
@@ -564,9 +602,9 @@
   let joyX = 0, joyY = 0, joyId = null;
 
   function collide(x, z) {
-    const b = world.bounds;
+    const b = world.walk || world.bounds;
     x = clamp(x, b.x0 + 0.36, b.x1 - 0.36);
-    z = clamp(z, b.z0 + 0.36, b.z1 - 0.52);
+    z = clamp(z, b.z0 + 0.36, b.z1 - 0.36);
     const cols = world.colliders;
     for (let i = 0; i < cols.length; i++) {
       const c = cols[i];
@@ -628,14 +666,21 @@
      ===================================================== */
   function simulate(dt) {
     R.time += dt;
+    // 영업 시계 — 24시간 연속 사이클(1게임 시간 = 10초, 하루 4분). 튜토리얼·모달·정산 중에는 멈춤
+    if (!TUT.active) {
+      S.clock += dt * CLOCK_MIN_PER_SEC;
+      if (S.clock >= 1440) { S.clock = 1439; openDayClose(); } // 23:59 → 🌙 DAY N 영업 마감 정산
+    }
     updatePlayer(dt);
     // 화구 조리
     for (let i = 0; i < 3; i++) {
       const B = R.burners[i];
       if (B.phase === 'cook') {
         const rec = D.recipeById(B.recipeId);
-        const mul = 1 - S.up.speed * 0.10;
+        const mul = 1 - S.up.speed * 0.08; // v1.0.1: 업그레이드해도 편안하게 레벨당 8% 단축
         B.progress = Math.min(1.5, B.progress + dt * mul / rec.cookTime);
+        // 튜토리얼: 초보자가 절대 태우지 않도록 '딱 좋음!' 구간 안(0.80)에서 부드럽게 멈춘다
+        if (TUT.active && B.recipeId === 'fried_egg') B.progress = Math.min(B.progress, 0.80);
       }
     }
     // 설거지 진행
@@ -644,8 +689,10 @@
       if (R.washT <= 0) {
         R.washT = 0;
         if (!R.held) { R.held = { id: 'plate' }; }
+        if (TUT.active) TUT.washed = true;
         sfx('clink');
-        world.floatText('✨ 반짝반짝!', -2.35, 1.35, 0.6, '#bfe8ff');
+        const sp = world.sinkPos;
+        world.floatText('✨ 반짝반짝!', sp.x, 1.35, sp.z + 0.45, '#bfe8ff');
       }
     }
     // 테이블 타이머
@@ -653,7 +700,7 @@
     for (let t = 0; t < st.tables; t++) {
       const T = R.tables[t];
       if (T.state === 'ordering' || T.state === 'waiting') {
-        T.patience -= dt / st.patience;
+        if (!(TUT.active && T.tut)) T.patience -= dt / st.patience; // 튜토리얼 손님은 아주 참을성 있게 기다린다
         if (T.patience <= 0) { T.patience = 0; expireOrder(t); }
       } else if (T.state === 'eating') {
         T.eatT -= dt;
@@ -661,14 +708,16 @@
       }
     }
     updateCustomers(dt);
-    // 손님 등장
-    R.spawnT -= dt;
-    if (R.spawnT <= 0) {
-      const ok = spawnCustomer();
-      if (ok) {
-        const satF = clamp(1.15 - S.sat / 480, 0.92, 1.1);
-        R.spawnT = (st.spawnMin + Math.random() * (st.spawnMax - st.spawnMin)) * satF;
-      } else R.spawnT = 1.4;
+    // 손님 등장 (튜토리얼 중엔 연습용 손님 한 명만)
+    if (!TUT.active) {
+      R.spawnT -= dt;
+      if (R.spawnT <= 0) {
+        const ok = spawnCustomer();
+        if (ok) {
+          const satF = clamp(1.15 - S.sat / 480, 0.92, 1.1);
+          R.spawnT = (st.spawnMin + Math.random() * (st.spawnMax - st.spawnMin)) * satF;
+        } else R.spawnT = 1.4;
+      }
     }
     updateBubbles();
     // 연속음
@@ -714,28 +763,6 @@
     if (a.hint) { setText(hint, a.hint); hint.classList.remove('off'); } else hint.classList.add('off');
   }
 
-  function guideText() {
-    const held = R.held, hid = held ? held.id : null;
-    if (held && D.ITEMS[hid].kind === 'dish') {
-      for (let t = 0; t < stageDef().tables; t++) { const T = R.tables[t]; if (T.state === 'waiting' && T.order === held.recipe) return '🙋 주문한 손님에게 서빙하세요!'; }
-    }
-    if (hid === 'dirty_plate') return '🚰 개수대에서 설거지하세요';
-    if (held && D.ITEMS[hid].kind === 'dish') return '🙋 손님에게 서빙하거나 배식대에 올려 두세요';
-    if (hid === 'green_onion') return '🔪 도마에서 대파를 썰어 보세요';
-    if (hid === 'ramen' || hid === 'egg' || hid === 'rice' || hid === 'chopped_onion') {
-      for (let i = 0; i < world.burnerCount; i++) { const b = R.burners[i]; if (b.phase === 'prep' || b.phase === 'cook') return '🔥 화구에서 조리 중이에요 — 재료를 더 넣거나 익히세요'; }
-      return '🔥 화구에 재료를 올려 조리해 보세요';
-    }
-    if (hid === 'plate') {
-      for (let i = 0; i < world.burnerCount; i++) { const b = R.burners[i]; if (b.phase === 'cook' && b.progress >= 0.3) return '🍽️ 화구로 가서 접시에 담으세요!'; }
-      return '🥚 먼저 냉장고에서 재료를 꺼내 화구에 올리세요';
-    }
-    for (let i = 0; i < world.burnerCount; i++) { const b = R.burners[i]; if (b.phase === 'cook' && b.progress >= 0.3) return '🍽️ 접시를 들고 화구에서 담으세요'; }
-    for (let t = 0; t < stageDef().tables; t++) { if (R.tables[t].state === 'dirty') return '🧽 테이블의 빈 접시를 치워 주세요'; }
-    for (let t = 0; t < stageDef().tables; t++) { const T = R.tables[t]; if (T.state === 'ordering' && T.cust && T.cust.phase === 'seated') return '📝 손님 주문을 받아 주세요'; }
-    return '🧊 냉장고에서 재료를 꺼내 보세요';
-  }
-
   function updateHUD(dt) {
     hudT += dt;
     // 매 프레임 갱신(캐시)
@@ -743,6 +770,14 @@
     setText($('satVal'), (S.sat / 20).toFixed(1));
     const sf = $('satFill'); if (sf) { const v = Math.round(S.sat) + '%'; if (sf.__w !== v) { sf.__w = v; sf.style.width = v; } }
     setText($('stagePill'), S.stage + '단계 · ' + stageDef().name);
+    // 영업 시계 칩 (DAY N · HH:MM + 해/노을/달 아이콘)
+    setText($('clockTxt'), 'DAY ' + S.day + ' · ' + fmtClock(S.clock));
+    setText($('clockIc'), clockIcon(S.clock));
+    const cp = $('clockPill');
+    if (cp) {
+      const ph = (S.clock >= 1170 || S.clock < 300) ? 'night' : (S.clock >= 1020 ? 'sunset' : (S.clock < 420 ? 'dawn' : 'day'));
+      if (cp.__ph !== ph) { cp.__ph = ph; cp.classList.remove('sunset', 'night', 'dawn'); if (ph !== 'day') cp.classList.add(ph); }
+    }
     // 손에 든 것
     const hp = $('heldPill');
     if (R.held) {
@@ -753,7 +788,7 @@
       const db = $('btnDrop'); if (db) db.classList.remove('off');
     } else { hp.classList.add('off'); const db = $('btnDrop'); if (db) db.classList.add('off'); }
     updateActionUI();
-    setText($('guide'), guideText());
+    // (v1.0.1) 일반 모드의 아래 안내 바는 없습니다 — 단계별 안내는 오직 튜토리얼 모드의 상단 목표 칩·3D 비컨으로만
     // 개발자 칩
     const dc = $('devChip'), panel = $('devPanel');
     if (S.settings.dev) {
@@ -762,7 +797,7 @@
       setText($('devDc'), R.calls + '');
       setText($('devTri'), (R.tris / 1000).toFixed(1) + 'k');
     } else { dc.classList.add('off'); panel.classList.add('off'); }
-    // 주문 스트립 & 배식대 표시
+    // 주문 스트립
     if (hudT > 0.12) {
       hudT = 0;
       let html = '';
@@ -789,8 +824,12 @@
     if (R.mode === 'play') { A.setLoops(0, 0); }
   }
   function closeModal() {
+    const wasTutDone = R.modal === 'tutDone';
+    const wasDayClose = R.modal === 'dayClose';
     R.modal = null; R.modalArg = null; R.confirmReset = false; R.celebrate = false;
     modalEl.classList.add('hidden');
+    if (wasDayClose) { nextDay(); return; } // X · 배경 · Esc 로 닫아도 다음 날(Day N+1 · 00:00)로
+    if (wasTutDone && TUT.active) { finishTutorialToNormal(); return; } // X · 배경 · Esc 로 닫아도 영업 시작과 동일
     updateFocus();
   }
 
@@ -803,21 +842,25 @@
     else if (R.modal === 'dev') renderDev();
     else if (R.modal === 'help') renderHelp();
     else if (R.modal === 'picker') renderPicker();
+    else if (R.modal === 'book') renderBook();
+    else if (R.modal === 'tutDone') renderTutDone();
+    else if (R.modal === 'dayClose') renderDayClose();
   }
 
   function renderPicker() {
-    panelTitle.textContent = R.modalArg === 'shelf' ? '🧺 식재료 선반' : '🧊 냉장고';
-    const secs = [['fridge', '🧊 냉장고'], ['shelf', '🧺 식재료 선반']];
-    let h = '<p class="p-dim">꺼낼 재료를 고르세요. 재료는 손에 하나만 들 수 있어요.</p>';
-    secs.forEach(function (s) {
-      h += '<div class="pick-sec"><div class="pick-h">' + s[1] + '</div><div class="pick-grid">';
-      D.itemsInSource(s[0]).forEach(function (it) {
-        const locked = it.stage > S.stage;
-        h += '<button class="pick-card' + (locked ? ' locked' : '') + '" ' + (locked ? 'disabled' : '') + ' data-act="pick" data-id="' + it.id + '">' +
-          '<span class="pi">' + it.icon + '</span><b>' + it.name + '</b><small>' + (locked ? '🔒 ' + it.stage + '단계 확장 해금' : it.note) + '</small></button>';
-      });
-      h += '</div></div>';
+    const src = R.modalArg === 'shelf' ? 'shelf' : 'fridge';
+    const head = src === 'shelf' ? '🧺 식재료 선반' : '🧊 냉장고';
+    panelTitle.textContent = head;
+    let h = '<p class="p-dim">' + (src === 'shelf' ? '선반에서 꺼낼 식재료를 고르세요.' : '냉장고에서 꺼낼 재료를 고르세요.') + ' 재료는 손에 하나만 들 수 있어요.</p>';
+    // (v1.0.1) 냉장고는 냉장고 재료만, 식재료 선반은 선반 재료만 — 두 피커를 완전히 분리
+    h += '<div class="pick-sec"><div class="pick-h">' + head + '</div><div class="pick-grid">';
+    D.itemsInSource(src).forEach(function (it) {
+      const locked = it.stage > S.stage;
+      const goal = TUT.active && TUT.step === 1 && it.id === 'egg';
+      h += '<button class="pick-card' + (locked ? ' locked' : '') + (goal ? ' tut-pick' : '') + '" ' + (locked ? 'disabled' : '') + ' data-act="pick" data-id="' + it.id + '">' +
+        '<span class="pi">' + it.icon + '</span><b>' + it.name + '</b>' + (locked ? '<small>🔒 ' + it.stage + '단계 확장 해금</small>' : '') + '</button>';
     });
+    h += '</div></div>';
     panelBody.innerHTML = h;
   }
 
@@ -830,6 +873,7 @@
       '<button class="tab' + (R.shopTab === 'book' ? ' on' : '') + '" data-act="tab" data-tab="book">📖 레시피 도감</button>' +
       '</div>';
     h += '<div class="shop-money">보유 자금 <b>' + money(S.money) + '</b><span>지금까지 <b>' + S.served + '</b>접시 서빙</span></div>';
+    h += '<div class="shop-close-row"><button class="btn sm" data-act="closeDay">🌙 오늘 영업 마감</button><span>정산 후 DAY ' + (S.day + 1) + ' · 00:00 으로</span></div>';
     if (R.shopTab === 'stage') {
       if (R.celebrate) h += '<div class="celebrate">🎉 ' + S.stage + '단계 <b>' + st.name + '</b> 확장 완료!<small>' + st.desc + '</small></div>';
       h += '<div class="stage-card cur"><div class="sc-ic">' + st.icon + '</div><div class="sc-main"><div class="sc-top"><b>' + S.stage + '단계</b> ' + st.name + '</div><div class="sc-desc">' + st.desc + '</div></div></div>';
@@ -873,8 +917,10 @@
       '<div class="set-row"><div class="set-label">🖱️ 시점 감도 <b id="sensVal">' + S.settings.sens.toFixed(2) + '×</b></div><input class="slider" id="sensRange" type="range" min="0.5" max="2" step="0.05" value="' + S.settings.sens + '"></div>' +
       '<div class="set-row inline"><div class="set-label">⛶ 전체화면<small>가로 화면 권장</small></div><button class="btn sm" data-act="fullscreen">전체화면</button></div>' +
       '<div class="set-row inline"><div class="set-label">🧪 개발자 모드<small>DEV 칩(FPS · 드로우콜)과 빠른 도구</small></div><button class="tgl' + (S.settings.dev ? ' on' : '') + '" data-act="toggleDev" aria-label="개발자 모드"></button></div>' +
-      '<div class="set-row inline"><div class="set-label">🗑 저장 초기화<small>가게 · 돈 · 업그레이드 모두 처음으로</small></div>' +
-      (R.confirmReset ? '<button class="btn sm danger" data-act="resetDo">정말 초기화</button>' : '<button class="btn sm" data-act="resetAsk">초기화</button>') + '</div>' +
+      (TUT.active ? '' : '<div class="set-row inline"><div class="set-label">🗑 저장 초기화<small>가게 · 돈 · 업그레이드 모두 처음으로</small></div>' +
+      (R.confirmReset ? '<button class="btn sm danger" data-act="resetDo">정말 초기화</button>' : '<button class="btn sm" data-act="resetAsk">초기화</button>') + '</div>') +
+      '<div class="set-row inline"><div class="set-label">🎓 튜토리얼 다시 하기<small>이동·꺼내기·조리·서빙·설거지를 7단계로 연습 (저장과 분리)</small></div><button class="btn sm" data-act="tutRestart">' + (TUT.active ? '처음부터' : '다시 하기') + '</button></div>' +
+      '<div class="ver">상단 📖 레시피 버튼(PC는 R)으로 레시피북을 언제든 펼쳐 볼 수 있어요.</div>' +
       '<div class="ver">저사양 키친 ALPHA v' + D.VERSION + ' · Three.js WebGL · 데이터 저장: 이 기기</div>';
   }
 
@@ -888,6 +934,8 @@
       '<button class="btn sm" data-act="dev" data-dev="stage2">2단계 확장</button>' +
       '<button class="btn sm" data-act="dev" data-dev="stage3">3단계 확장</button>' +
       '<button class="btn sm" data-act="dev" data-dev="cleandirty">빈 접시 초기화</button>' +
+      '<button class="btn sm" data-act="dev" data-dev="time2">시간 +2시간</button>' +
+      '<button class="btn sm" data-act="dev" data-dev="toggledn">밤/낮 전환</button>' +
       '</div><p class="p-dim">닫고 게임으로 돌아가면 DEV 칩이 표시됩니다.</p>';
   }
 
@@ -895,15 +943,109 @@
     panelTitle.textContent = '📖 조작 방법';
     panelBody.innerHTML =
       '<div class="help-grid">' +
-      '<div class="help-box"><b>📱 폰 (가로 화면)</b><ul><li>왼쪽 아래 <b>조이스틱</b> — 걷기</li><li>화면을 <b>드래그</b> — 둘러보기</li><li>오른쪽 큰 버튼 — <b>지금 할 수 있는 행동</b></li><li>위쪽 <b>관리</b> — 확장 · 업그레이드 · 레시피 도감</li></ul></div>' +
-      '<div class="help-box"><b>💻 PC</b><ul><li><b>WASD / 방향키</b> — 걷기</li><li><b>마우스 드래그</b> — 둘러보기</li><li><b>E / Space / 클릭</b> — 상호작용</li><li><b>Tab</b> — 가게 관리 · <b>Esc</b> — 닫기 · <b>F</b> — 전체화면 · <b>M</b> — 소리</li></ul></div>' +
+      '<div class="help-box"><b>📱 폰 (가로 화면)</b><ul><li>왼쪽 아래 <b>조이스틱</b> — 걷기</li><li>화면을 <b>드래그</b> — 둘러보기</li><li>오른쪽 큰 버튼 — <b>지금 할 수 있는 행동</b></li><li>위쪽 <b>📖 레시피</b> — 레시피북 · <b>🏪 관리</b> — 확장 · 업그레이드</li></ul></div>' +
+      '<div class="help-box"><b>💻 PC</b><ul><li><b>WASD / 방향키</b> — 걷기</li><li><b>마우스 드래그</b> — 둘러보기</li><li><b>E / Space / 클릭</b> — 상호작용</li><li><b>Tab</b> — 가게 관리 · <b>R</b> — 레시피북 · <b>Esc</b> — 닫기 · <b>F</b> — 전체화면 · <b>M</b> — 소리</li></ul></div>' +
       '</div>' +
       '<div class="help-flow"><b>🍳 영업 흐름</b>' +
       '<ol><li><b>🧊 냉장고</b>에서 재료 꺼내기 (계란 · 대파 · 밥)</li>' +
       '<li><b>🔪 도마</b>에서 대파 썰기 (네 번 톡톡톡)</li>' +
-      '<li><b>🔥 화구</b>에 재료 올리기 → 링이 <b>초록(딱 좋음!)</b>일 때 <b>🍽️ 접시에 담기</b> (너무 오래 두면 탄!</li>' +
-      '<li><b>📝 주문 받기 → 🙋 서빙하기</b> → <b>🧽 빈 접시 치우기 → 🚰 설거지</b>까지 하면 영업 완료</li></ol></div>' +
-      '<div class="help-tip">💡 토스트 알림은 없어요. 상태는 화면의 칩 · 말풍선 · 진행 링으로만 보여요.</div>';
+      '<li><b>🔥 화구</b>에 재료 올리기 → 링이 <b>초록(딱 좋음!)</b>일 때 <b>🍽️ 접시에 담기</b> (너무 오래 두면 탄!)</li>' +
+      '<li><b>📝 주문 받기 → 🙋 서빙하기</b> → <b>🧽 빈 접시 치우기 → 🚰 개수대 설거지</b>까지 하면 영업 완료</li></ol></div>' +
+      '<div class="help-tip">💡 토스트 알림은 없어요. 상태는 화면의 칩 · 말풍선 · 진행 링으로만 보여요. 처음이라면 타이틀의 🎓 튜토리얼부터!</div>';
+  }
+
+  /* =====================================================
+     📖 레시피북 — 상단 📖 레시피 버튼 / R 로 여는 전용 모달
+     ===================================================== */
+  function renderBook() {
+    panelTitle.textContent = '📖 레시피북';
+    let h = '<p class="p-dim">재료를 꺼내고 → 썰고 → 화구에서 익혀 → 담아서 손님에게 서빙! 요리마다 순서를 한눈에 확인하세요.</p>';
+    D.RECIPES.forEach(function (r) {
+      const on = !recipeLocked(r);
+      const cw = r.cookware === 'pot' ? '🍜 냄비' : '🍳 프라이팬';
+      const cnt = {};
+      r.ingredients.forEach(function (id) { cnt[id] = (cnt[id] || 0) + 1; });
+      const ings = Object.keys(cnt).map(function (id) {
+        const it = D.ITEMS[id];
+        return '<span class="rb-ing">' + it.icon + ' ' + it.name + (cnt[id] > 1 ? ' ×' + cnt[id] : '') + '</span>';
+      }).join('');
+      const flow = (r.flow || []).map(function (s, i) { return '<span class="rb-fc">' + s + '</span>' + (i < r.flow.length - 1 ? '<i class="rb-arr">→</i>' : ''); }).join('');
+      h += '<div class="rb-card' + (on ? '' : ' locked') + '" data-recipe="' + r.id + '">' +
+        '<div class="rb-head"><span class="rb-ic">' + r.icon + '</span>' +
+        '<div class="rb-t"><b>' + r.name + '</b><small>' + (on ? r.tagline : '🔒 ' + r.unlockStage + '단계 확장 시 해금') + '</small></div>' +
+        '<span class="rb-price">₩' + fmt(r.price) + '</span>' +
+        '<span class="rb-tag' + (on ? ' on' : '') + '">' + (on ? '해금됨' : '🔒 ' + r.unlockStage + '단계 확장 시 해금') + '</span></div>' +
+        '<div class="rb-row"><span class="rb-l">재료</span><span class="rb-ings">' + ings + '</span></div>' +
+        '<div class="rb-row"><span class="rb-l">도구</span><span class="rb-tool">' + cw + ' · ' + r.cookTime.toFixed(1) + '초</span><span class="rb-l" style="margin-left:8px">순서</span><span class="rb-flow">' + flow + '</span></div>' +
+        (r.bookTip ? '<div class="rb-tip">💡 ' + r.bookTip + '</div>' : '') +
+        '</div>';
+    });
+    h += '<div class="rb-card soon"><div class="rb-head"><span class="rb-ic">➕</span><div class="rb-t"><b>새 레시피 계속 추가 예정</b><small>레시피는 데이터로 관리되어 업데이트마다 한 접시씩 늘어나요</small></div></div></div>';
+    panelBody.innerHTML = h;
+  }
+
+  /* =====================================================
+     🌙 영업 마감 · DAY N 정산 (23:59 자동 / 가게 관리의 '오늘 영업 마감' 버튼)
+     ===================================================== */
+  function openDayClose() {
+    if (TUT.active || R.modal === 'dayClose') return;
+    openModal('dayClose');
+    sfx('bell');
+  }
+  function nextDay() {
+    if (TUT.active) return;
+    S.day += 1; S.clock = 0; // DAY N+1 · 00:00 부터 24시간 영업 다시 시작
+    S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    R.modal = null; R.modalArg = null; R.confirmReset = false; R.celebrate = false;
+    modalEl.classList.add('hidden');
+    world.buildStage(S.stage, S.up);
+    initRuntime(); // 남아 있던 빈 접시·테이블·손님 정리
+    R.held = null; R.washT = 0; R.washBackup = null;
+    R.spawnT = 4.0; R.firstOrder = S.served === 0;
+    R.player.x = 1.15; R.player.z = 3.45; R.player.yaw = 0.32; R.player.pitch = -0.05; R.player.vx = 0; R.player.vz = 0;
+    if (world.setTimeOfDay) world.setTimeOfDay(S.clock, true);
+    saveNow();
+    sfx('upgrade'); flash();
+    updateFocus();
+    updateHUD(0);
+  }
+  function renderDayClose() {
+    panelTitle.textContent = '🌙 DAY ' + S.day + ' 영업 마감';
+    const rating = (S.sat / 20).toFixed(1);
+    panelBody.innerHTML =
+      '<div class="td-wrap">' +
+      '<div class="td-hero">🌙</div>' +
+      '<div class="td-main">' +
+      '<h2>DAY ' + S.day + ' 영업 마감!</h2>' +
+      '<p>오늘 하루도 수고했어요. 정산하고 내일을 맞이해요.</p>' +
+      '<div class="dc-stats">' +
+      '<div class="dc-stat"><small>오늘 서빙</small><b>' + S.dailyServed + '접시</b></div>' +
+      '<div class="dc-stat"><small>오늘 매출</small><b>₩' + fmt(S.dailyRevenue) + '</b></div>' +
+      '<div class="dc-stat"><small>받은 팁</small><b>₩' + fmt(S.dailyTips) + '</b></div>' +
+      '<div class="dc-stat"><small>현재 평점</small><b>★ ' + rating + '</b></div>' +
+      '</div>' +
+      '<div class="td-note">💡 내일은 <b>DAY ' + (S.day + 1) + ' · 00:00</b>부터 다시 문을 열어요. 오늘의 서빙·매출·팁 기록은 새 날에 다시 0으로 시작해요.</div>' +
+      '</div></div>' +
+      '<div class="td-btns"><button class="btn primary big" data-act="nextDay">🌅 다음 날 시작 · DAY ' + (S.day + 1) + ' · 00:00</button></div>';
+  }
+
+  function renderTutDone() {
+    panelTitle.textContent = '🎓 튜토리얼 완료!';
+    let li = '';
+    TUT_DONE_LIST.forEach(function (s) { li += '<li>' + s + '<b>✓</b></li>'; });
+    panelBody.innerHTML =
+      '<div class="td-wrap">' +
+      '<div class="td-hero">🎓</div>' +
+      '<div class="td-main">' +
+      '<h2>튜토리얼 완료!</h2>' +
+      '<p>냉장고 → 화구 → 접시 → 서빙 → 설거지, 계란후라이 한 접시 영업을 끝까지 해냈어요!</p>' +
+      '<ul class="td-list">' + li + '</ul>' +
+      '<div class="td-note">💡 튜토리얼은 연습용이에요. 저장된 가게(돈 · 단계 · 업그레이드 · 평판)는 그대로 남아 있어요.</div>' +
+      '</div></div>' +
+      '<div class="td-btns">' +
+      '<button class="btn primary big" data-act="tutStartNormal">▶ 영업 시작하기</button>' +
+      '<button class="btn ghost" data-act="tutRetry">↻ 다시 해보기</button>' +
+      '</div>';
   }
 
   /* ---------- 모달 액션 ---------- */
@@ -948,8 +1090,10 @@
     sfx('upgrade'); pulseMoney(); saveNow(); renderShop(); flash();
   }
   function doReset() {
+    if (TUT.active) return; // 튜토리얼 중에는 진짜 저장을 지우지 않는다
     try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
     S.money = 0; S.stage = 1; S.up = { speed: 0, interior: 0 }; S.served = 0; S.sat = 70;
+    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
     hasSave = false; R.firstOrder = true;
     world.buildStage(1, S.up);
     initRuntime();
@@ -971,6 +1115,8 @@
       if (R.held && R.held.id === 'dirty_plate') R.held = null;
       R.orderDirty = true;
     }
+    else if (what === 'time2') { if (!TUT.active) S.clock = (S.clock + 120) % 1440; }
+    else if (what === 'toggledn') { if (!TUT.active) S.clock = (S.clock >= 1170 || S.clock < 300) ? 600 : 1260; } // 밤(21:00) ↔ 낮(10:00)
     if (R.modal === 'dev') renderDev();
   }
 
@@ -1006,6 +1152,11 @@
     else if (act === 'resetAsk') { R.confirmReset = true; renderSettings(); }
     else if (act === 'resetDo') { doReset(); }
     else if (act === 'dev') { doDev(el.getAttribute('data-dev')); }
+    else if (act === 'tutRestart') { if (TUT.active) retryTutorial(); else startTutorial(); }
+    else if (act === 'tutStartNormal') { finishTutorialToNormal(); }
+    else if (act === 'tutRetry') { retryTutorial(); }
+    else if (act === 'closeDay') { openDayClose(); }
+    else if (act === 'nextDay') { nextDay(); }
   }
   function onPanelInput(e) {
     if (e.target && e.target.id === 'sensRange') {
@@ -1029,7 +1180,7 @@
     }
   }
   function startGame() {
-    if (R.mode === 'play') return;
+    if (R.mode === 'play' || TUT.active) return;
     A.unlock();
     A.setMuted(!S.settings.sound);
     R.mode = 'play';
@@ -1048,12 +1199,224 @@
   }
 
   /* =====================================================
+     🎓 튜토리얼 모드 (ALPHA v1.0.1)
+     - 실제 저장(localStorage)과 완전히 분리된 연습 샌드박스(1단계 주방)
+     - 7단계: 이동 → 계란 꺼내기 → 화구 1에 올리기 → 접시 집기 → 담기 → 서빙 → 빈 접시 크기움·설거지
+     - 안내는 상단 목표 칩 + 3D 바닥 링/화살표 비컨 + 행동 버튼 강조로만 (토스트 없음)
+     ===================================================== */
+  let tutUiKey = '', tutBeaconKey = '';
+
+  function cloneSnap() {
+    return { money: S.money, stage: S.stage, up: { speed: S.up.speed, interior: S.up.interior }, served: S.served, sat: S.sat,
+      day: S.day, clock: S.clock, dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips };
+  }
+  function tutExpect() {
+    switch (TUT.step) {
+      case 1: return 'fridge';
+      case 2: return 'stove0';
+      case 3: return 'plates';
+      case 4: return 'stove0';
+      case 5: return 'table0';
+      case 6: {
+        const hid = R.held ? R.held.id : null;
+        if (hid === 'dirty_plate') return 'sink';
+        return 'table0';
+      }
+    }
+    return null;
+  }
+  function tutSubText() {
+    const B0 = R.burners[0], T0 = R.tables[0];
+    if (TUT.step === 4) {
+      if (B0 && B0.phase === 'cook' && B0.recipeId === 'fried_egg' && B0.progress < D.THRESH.RAW_END) return '아직 덜 익었어요 — 딱 좋음!이 되면 담아요';
+      return '지금이 딱 좋음! [🍽️ 접시에 담기]';
+    }
+    if (TUT.step === 6) {
+      const hid = R.held ? R.held.id : null;
+      if (hid === 'dirty_plate') return '개수대 앞에서 [🚰 설거지하기]';
+      if (T0 && T0.state === 'dirty') return '테이블 1 앞에서 [🧽 빈 접시 치우기]';
+      if (T0 && T0.state === 'eating') return '손님이 맛있게 먹는 중… 잠시만요';
+      return '손님이 나가는 중… 잠시만요';
+    }
+    return TUT_STEPS[TUT.step] ? TUT_STEPS[TUT.step].sub : '';
+  }
+  function applyTutorialBeacon() {
+    if (!world) return;
+    let pos = null, key = 'none';
+    if (TUT.active && !TUT.done) {
+      if (TUT.step === 0) { pos = TUT_RING; key = 'ring'; }
+      else {
+        const st = TUT.expect ? world.stationsById[TUT.expect] : null;
+        if (st) { pos = stationStandPoint(st); key = TUT.expect; }
+      }
+    }
+    if (key !== tutBeaconKey) {
+      tutBeaconKey = key;
+      if (pos) world.setGuide(pos.x, pos.z); else world.setGuide(null);
+    }
+  }
+  function refreshTutorialUI() {
+    if (!TUT.active || TUT.done) return;
+    const st = TUT_STEPS[TUT.step];
+    if (!st) return;
+    const sub = tutSubText();
+    const key = TUT.step + '|' + sub;
+    if (key !== tutUiKey) {
+      tutUiKey = key;
+      setText($('tutStepNo'), (TUT.step + 1) + '/7');
+      setText($('tutIc'), st.ic);
+      setText($('tutTitle'), st.title);
+      setText($('tutSub'), sub);
+      let pips = '';
+      for (let i = 0; i < 7; i++) pips += '<i' + (i < TUT.step ? ' class="done"' : (i === TUT.step ? ' class="cur"' : '')) + '></i>';
+      setHTML($('tutPips'), pips);
+    }
+    const bar = $('tutBar'); if (bar) bar.classList.remove('off');
+    const btn = $('btnAct');
+    if (btn) btn.classList.toggle('tut-go', !!(TUT.expect && R.station && R.station.id === TUT.expect && R.action && R.action.ok));
+  }
+  function spawnTutorialCustomer() {
+    const T = R.tables[0];
+    if (!T) return;
+    const c = world.createCustomer();
+    const seat = world.seatPos(0);
+    c.phase = 'seated';
+    c.tut = true;
+    c.wps = []; c.wp = 0;
+    c.g.position.set(seat.x, -0.1, seat.z);
+    c.g.rotation.y = Math.PI;
+    c.legs.forEach(function (l) { l.visible = false; });
+    R.custs.push(c);
+    T.cust = c; T.state = 'waiting'; T.order = 'fried_egg'; T.patience = 1; T.dirtyOnTable = false; T.lastDrawn = -1; T.pay = 0; T.tip = 0; T.tut = true;
+    R.orderDirty = true;
+  }
+  function startTutorial() {
+    A.unlock();
+    A.setMuted(!S.settings.sound);
+    if (!TUT.active) { TUT.snap = cloneSnap(); TUT.active = true; } // 최초 진입 시 실제 저장 상태 스냅샷
+    TUT.done = false; TUT.step = 0; TUT.sawDirty = false; TUT.washed = false; TUT.expect = null;
+    tutUiKey = ''; tutBeaconKey = '';
+    // 연습용 샌드박스 — saveNow() 가 TUT.active 동안 막히므로 실제 저장은 그대로
+    S.money = 0; S.stage = 1; S.up = { speed: 0, interior: 0 }; S.served = 0; S.sat = 70;
+    S.day = 1; S.clock = DAY_START_MIN; S.dailyServed = 0; S.dailyRevenue = 0; S.dailyTips = 0;
+    R.modal = null; R.modalArg = null; R.confirmReset = false; R.celebrate = false;
+    modalEl.classList.add('hidden');
+    world.buildStage(1, S.up);
+    initRuntime();
+    R.held = null; R.washT = 0; R.washBackup = null;
+    R.mode = 'play';
+    titleEl.classList.add('hidden');
+    hud.classList.remove('off');
+    document.body.classList.add('tut');
+    R.player.x = 1.15; R.player.z = 3.45; R.player.yaw = 0.22; R.player.pitch = -0.28; R.player.vx = 0; R.player.vz = 0;
+    spawnTutorialCustomer();
+    TUT.expect = tutExpect();
+    applyTutorialBeacon();
+    refreshTutorialUI();
+    sfx('whoosh'); flash();
+    updateFocus();
+  }
+  function retryTutorial() {
+    if (!TUT.active) { startTutorial(); return; }
+    TUT.done = false;
+    R.modal = null; R.modalArg = null;
+    modalEl.classList.add('hidden');
+    startTutorial();
+  }
+  function completeTutorial() {
+    if (!TUT.active || TUT.done) return;
+    TUT.done = true; TUT.expect = null;
+    tutBeaconKey = 'done'; tutUiKey = '';
+    applyTutorialBeacon();
+    const btn = $('btnAct'); if (btn) btn.classList.remove('tut-go');
+    const bar = $('tutBar'); if (bar) bar.classList.add('off');
+    sfx('upgrade');
+    openModal('tutDone');
+  }
+  function updateTutorial() {
+    if (!TUT.active || TUT.done) return;
+    const P = R.player, B0 = R.burners[0], T0 = R.tables[0];
+    const held = R.held, hid = held ? held.id : null;
+    let adv = false;
+    if (TUT.step === 0) {
+      if (Math.hypot(P.x - TUT_RING.x, P.z - TUT_RING.z) <= 0.55) adv = true;
+    } else if (TUT.step === 1) {
+      if (hid === 'egg') adv = true;
+    } else if (TUT.step === 2) {
+      if (B0 && B0.phase === 'cook' && B0.recipeId === 'fried_egg') adv = true;
+    } else if (TUT.step === 3) {
+      if (hid === 'plate') adv = true;
+    } else if (TUT.step === 4) {
+      if (held && held.id === 'dish_fried_egg') adv = true;
+    } else if (TUT.step === 5) {
+      if (T0 && (T0.state === 'eating' || T0.state === 'leaving' || T0.state === 'dirty' || T0.dirtyOnTable)) adv = true;
+    } else if (TUT.step === 6) {
+      if (hid === 'dirty_plate') TUT.sawDirty = true;
+      if (TUT.sawDirty && TUT.washed && hid === 'plate') { completeTutorial(); return; }
+    }
+    if (adv) {
+      TUT.step++;
+      if (TUT.step === 6) { TUT.sawDirty = false; TUT.washed = false; }
+      if (TUT.step >= 7) { completeTutorial(); return; }
+      tutUiKey = ''; tutBeaconKey = '';
+      sfx('clink');
+    }
+    TUT.expect = tutExpect();
+    applyTutorialBeacon();
+    refreshTutorialUI();
+  }
+  function restoreTutorialState() {
+    const sn = TUT.snap;
+    if (sn) {
+      S.money = sn.money; S.stage = sn.stage; S.up = { speed: sn.up.speed, interior: sn.up.interior }; S.served = sn.served; S.sat = sn.sat;
+      S.day = sn.day; S.clock = sn.clock; S.dailyServed = sn.dailyServed; S.dailyRevenue = sn.dailyRevenue; S.dailyTips = sn.dailyTips;
+    }
+    TUT.active = false; TUT.done = false; TUT.step = 0; TUT.snap = null; TUT.sawDirty = false; TUT.washed = false; TUT.expect = null;
+    tutUiKey = ''; tutBeaconKey = '';
+    document.body.classList.remove('tut');
+    const bar = $('tutBar'); if (bar) bar.classList.add('off');
+    const btn = $('btnAct'); if (btn) btn.classList.remove('tut-go');
+    if (world) { world.setGuide(null); world.buildStage(S.stage, S.up); }
+    R.held = null; R.washT = 0; R.washBackup = null;
+    initRuntime();
+    R.firstOrder = S.served === 0;
+  }
+  function finishTutorialToNormal() {
+    restoreTutorialState();
+    R.modal = null; R.modalArg = null; R.confirmReset = false; R.celebrate = false;
+    modalEl.classList.add('hidden');
+    R.mode = 'play';
+    titleEl.classList.add('hidden'); hud.classList.remove('off');
+    R.player.x = 1.15; R.player.z = 3.45; R.player.yaw = 0.32; R.player.pitch = -0.05; R.player.vx = 0; R.player.vz = 0;
+    R.spawnT = 3.2;
+    if (R.tables[0]) R.tables[0].tut = false;
+    sfx('whoosh'); flash();
+    saveNow();
+    updateFocus();
+    updateHUD(0);
+  }
+  function exitTutorial() {
+    if (!TUT.active) return;
+    restoreTutorialState();
+    R.modal = null; R.modalArg = null; R.confirmReset = false; R.celebrate = false;
+    modalEl.classList.add('hidden');
+    showTitle();
+    flash();
+    saveNow();
+  }
+
+  /* =====================================================
      입력
      ===================================================== */
   function bindInput() {
     window.addEventListener('keydown', function (e) {
       if (e.code === 'Tab') { e.preventDefault(); if (R.mode === 'play') { if (R.modal === 'shop') closeModal(); else openModal('shop'); } return; }
       if (e.code === 'Escape') { if (R.modal) { e.preventDefault(); closeModal(); } return; }
+      if (e.code === 'KeyR') {
+        if (R.modal === 'book') { e.preventDefault(); closeModal(); }
+        else if (!R.modal && (R.mode === 'play' || R.mode === 'title')) { e.preventDefault(); openModal('book'); }
+        return;
+      }
       if (e.code === 'KeyF') { toggleFullscreen(); return; }
       if (e.code === 'KeyM') { S.settings.sound = !S.settings.sound; A.setMuted(!S.settings.sound); if (S.settings.sound) A.unlock(); if (R.modal === 'settings') renderSettings(); saveSoon(); return; }
       if (R.modal || R.mode !== 'play') return;
@@ -1114,6 +1477,9 @@
       R.held = null; updateFocus();
     });
     $('btnShop').addEventListener('click', function () { if (R.modal === 'shop') closeModal(); else openModal('shop'); });
+    $('btnBook').addEventListener('click', function () { if (R.modal === 'book') closeModal(); else openModal('book'); });
+    $('btnTutorial').addEventListener('click', startTutorial);
+    $('tutExit').addEventListener('click', exitTutorial);
     $('btnGear').addEventListener('click', function () { if (R.modal === 'settings') closeModal(); else openModal('settings'); });
     $('btnFull').addEventListener('click', toggleFullscreen);
     $('panelClose').addEventListener('click', closeModal);
@@ -1149,7 +1515,17 @@
 
   window.LSK = {
     ready: false,
-    S: S, R: R, D: D,
+    S: S, R: R, D: D, TUT: TUT,
+    tutorial: {
+      start: startTutorial, exit: exitTutorial, retry: retryTutorial,
+      state: function () {
+        return {
+          active: TUT.active, done: TUT.done, step: TUT.step, expect: TUT.expect,
+          sub: TUT.active ? tutSubText() : '', beacon: world.getGuide ? world.getGuide() : null,
+          barHidden: $('tutBar') ? $('tutBar').classList.contains('off') : true
+        };
+      }
+    },
     start: startGame,
     teleport: function (x, z, yaw) { R.player.x = x; R.player.z = z; R.player.vx = 0; R.player.vz = 0; if (yaw != null) R.player.yaw = yaw; R.player.pitch = -0.08; updateFocus(); },
     goStation: goStation,
@@ -1163,14 +1539,22 @@
         held: R.held ? Object.assign({}, R.held) : null,
         burners: R.burners.map(function (b) { return { phase: b.phase, recipeId: b.recipeId, progress: +b.progress.toFixed(3), contents: b.contents.slice(), cookware: b.cookware }; }),
         board: { item: R.board.item, chops: R.board.chops },
-        pass: R.pass.map(function (p) { return p ? Object.assign({}, p) : null; }),
-        tables: R.tables.map(function (T) { return { state: T.state, order: T.order, patience: +T.patience.toFixed(2), dirty: T.dirtyOnTable, cust: !!T.cust }; }),
+        tables: R.tables.map(function (T) { return { state: T.state, order: T.order, patience: +T.patience.toFixed(2), dirty: T.dirtyOnTable, cust: !!T.cust, tut: !!T.tut }; }),
         player: { x: +R.player.x.toFixed(2), z: +R.player.z.toFixed(2), yaw: +R.player.yaw.toFixed(2) },
         calls: R.calls, tris: R.tris, fps: R.fps,
         tablesBuilt: world.tableCount, burnersBuilt: world.burnerCount,
         bounds: Object.assign({}, world.bounds),
-        stations: world.stations.map(function (s) { return s.id; })
+        stations: world.stations.map(function (s) { return s.id; }),
+        guide: world.getGuide ? world.getGuide() : null,
+        day: S.day, clock: +S.clock.toFixed(2),
+        tutorial: TUT.active ? { step: TUT.step, done: TUT.done, expect: TUT.expect, sub: tutSubText(), beacon: world.getGuide ? world.getGuide() : null } : null
       };
+    },
+    setClock: function (m) { S.clock = clamp(+m || 0, 0, 1439.999); if (world && world.setTimeOfDay) world.setTimeOfDay(S.clock, true); },
+    time: function () {
+      const di = (world && world.timeInfo) ? world.timeInfo() : {};
+      return Object.assign({ day: S.day, clock: +S.clock.toFixed(2), clockText: 'DAY ' + S.day + ' · ' + fmtClock(S.clock), icon: clockIcon(S.clock),
+        dailyServed: S.dailyServed, dailyRevenue: S.dailyRevenue, dailyTips: S.dailyTips }, di);
     },
     dev: doDev,
     buyStage: function () { buyStage(false); },
@@ -1178,6 +1562,7 @@
     forceStage: function (n) { S.stage = n; world.buildStage(n, S.up); initRuntime(); R.held = null; saveNow(); },
     showTitle: showTitle,
     saveNow: saveNow,
+    gl: function () { return { textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries, programs: renderer.info.programs ? renderer.info.programs.length : 0, calls: R.calls }; },
     _world: function () { return world; }
   };
 
@@ -1208,6 +1593,7 @@
     world.buildStage(S.stage, S.up);
     initRuntime();
     R.held = null;
+    if (world.setTimeOfDay) world.setTimeOfDay(S.clock, true);
 
     A.setMuted(!S.settings.sound);
     bindInput();
@@ -1231,9 +1617,9 @@
       if (R.mode === 'play' && !R.modal) simulate(dt);
       world.setHeld(R.held);
       world.setBoard(null, R.board.item === 'green_onion', R.board.item === 'chopped_onion');
-      syncPass();
       world.syncBurners(R.burners);
       world.update(dt, now / 1000);
+      world.setTimeOfDay(S.clock);
       updateCamera(dt, now);
       if (R.mode === 'play') updateHUD(dt);
       renderer.render(scene, camera);
@@ -1242,6 +1628,7 @@
       fpsAcc += dt; fpsN++;
       if (fpsAcc >= 0.5) { R.fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0; }
       if (R.mode === 'play' && !R.modal) updateFocus();
+      if (R.mode === 'play') updateTutorial();
     }
     requestAnimationFrame(frame);
 
@@ -1253,16 +1640,6 @@
         navigator.serviceWorker.register('./sw.js').catch(function () {});
       }
     } catch (e) {}
-  }
-
-  /* 배식대 표시 동기화 (변경 시에만 월드 호출) */
-  const passShown = [undefined, undefined, undefined];
-  function syncPass() {
-    for (let i = 0; i < 3; i++) {
-      const it = R.pass[i];
-      const key = it ? it.id + '|' + (it.quality || '') : '';
-      if (passShown[i] !== key) { passShown[i] = key; world.setPassItem(i, it); }
-    }
   }
 
   window.LSK_BOOT = init;

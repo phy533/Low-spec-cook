@@ -1,6 +1,6 @@
 /* =====================================================
    저사양 키친 — 데이터 기반 레시피·재료·단계 정의
-   ALPHA v1.0.0
+   ALPHA v1.0.1
    -----------------------------------------------------
    새 요리를 추가할 때는 아래 RECIPES 배열에 항목 하나만
    추가하면 됩니다(재료 → 조리 → 담기 → 서빙 흐름은 공통).
@@ -32,10 +32,12 @@
       price: 5000,
       cookware: 'pan',
       ingredients: ['egg'],
-      cookTime: 6.2,
+      cookTime: 14.0,
       unlockStage: 1,
       tagline: '노른자 촉촉 · 가장자리 바삭',
-      steps: ['🥚 계란을 팬에 올리기', '🔥 딱 좋을 때까지 익히기', '🍽️ 접시에 담기', '🙋 손님에게 서빙']
+      steps: ['🥚 계란을 팬에 올리기', '🔥 딱 좋을 때까지 익히기', '🍽️ 접시에 담기', '🙋 손님에게 서빙'],
+      flow: ['🧊 냉장고', '🔥 화구 · 프라이팬', '🍽️ 접시', '🙋 서빙'],
+      bookTip: '계란을 프라이팬에 올리고, 초록빛 “딱 좋음!” 구간일 때 접시에 담아요.'
     },
     {
       id: 'ramen',
@@ -44,10 +46,12 @@
       price: 7000,
       cookware: 'pot',
       ingredients: ['ramen', 'chopped_onion'],
-      cookTime: 8.4,
+      cookTime: 19.0,
       unlockStage: 1,
       tagline: '대파 송송 · 얼큰한 한 냄비',
-      steps: ['🌿 대파를 도마에서 썰기', '🍥 냄비에 라면 + 썬 대파 (순서 자유)', '🔥 보글보글 끓이기', '🍽️ 접시에 담기', '🙋 서빙']
+      steps: ['🌿 대파를 도마에서 썰기', '🍥 냄비에 라면 + 썬 대파 (순서 자유)', '🔥 보글보글 끓이기', '🍽️ 그릇에 담기', '🙋 서빙'],
+      flow: ['🧊 냉장고 · 대파', '🔪 도마 썰기', '🧺 선반 · 라면', '🔥 화구 · 냄비', '🍽️ 그릇', '🙋 서빙'],
+      bookTip: '썬 대파와 라면은 넣는 순서가 자유로워요. 둘 다 냄비에 들어가면 끓기 시작!'
     },
     {
       id: 'fried_rice',
@@ -56,10 +60,12 @@
       price: 9000,
       cookware: 'pan',
       ingredients: ['rice', 'egg', 'chopped_onion'],
-      cookTime: 7.4,
+      cookTime: 18.0,
       unlockStage: 2,
       tagline: '고슬고슬 계란 대파 볶음밥',
-      steps: ['🍚 밥을 먼저 팬에 (그다음 계란·썬 대파)', '🔥 노릇하게 볶기', '🍽️ 접시에 담기', '🙋 서빙']
+      steps: ['🍚 밥을 먼저 팬에 (그다음 계란·썬 대파)', '🔥 노릇하게 볶기', '🍽️ 접시에 담기', '🙋 서빙'],
+      flow: ['🧊 냉장고 · 밥·계란·대파', '🔪 도마 썰기', '🔥 화구 · 프라이팬', '🍽️ 접시', '🙋 서빙'],
+      bookTip: '밥을 먼저 팬에 올린 뒤 계란·썬 대파를 더하면 조리 시작!'
     }
   ];
 
@@ -100,20 +106,20 @@
     null,
     {
       n: 1, name: '작은 동네 식당', icon: '🏠',
-      tables: 2, burners: 1, spawnMin: 13, spawnMax: 21, patience: 34, tipBonus: 0,
+      tables: 2, burners: 1, spawnMin: 13, spawnMax: 21, patience: 70, tipBonus: 0,
       recipes: ['fried_egg', 'ramen'],
       desc: '테이블 2 · 화구 1 · 계란후라이 · 라면'
     },
     {
       n: 2, name: '동네 단골 식당', icon: '🏡', price: 35000,
-      tables: 4, burners: 2, spawnMin: 9.5, spawnMax: 15.5, patience: 36, tipBonus: 0,
+      tables: 4, burners: 2, spawnMin: 9.5, spawnMax: 15.5, patience: 74, tipBonus: 0,
       recipes: ['fried_egg', 'ramen', 'fried_rice'],
       desc: '테이블 4 · 화구 2 · 볶음밥 해금 · 손님 더 자주',
       perks: ['🪑 테이블 2 → 4개', '🔥 화구 1 → 2개', '🍚 볶음밥 레시피 해금', '🚶 손님 방문 더 자주']
     },
     {
       n: 3, name: '인기 골목 맛집', icon: '🏮', price: 120000,
-      tables: 6, burners: 3, spawnMin: 6.5, spawnMax: 11, patience: 38, tipBonus: 0.25,
+      tables: 6, burners: 3, spawnMin: 6.5, spawnMax: 11, patience: 78, tipBonus: 0.25,
       recipes: ['fried_egg', 'ramen', 'fried_rice'],
       desc: '테이블 6 · 화구 3 · 팁 +25% · 꽃·조명 장식',
       perks: ['🪑 테이블 4 → 6개', '🔥 화구 2 → 3개', '💰 팁 보너스 +25%', '🌼 꽃·화분·펜던트 조명 장식']
@@ -125,8 +131,8 @@
     speed: {
       id: 'speed', name: '조리 속도', icon: '🔥', max: 3,
       cost: [7000, 16000, 32000],
-      desc: '레벨당 조리 시간 10% 단축',
-      benefit: function (l) { return l ? ('조리 -' + (l * 10) + '%') : '기본 속도'; }
+      desc: '레벨당 조리 시간 8% 단축',
+      benefit: function (l) { return l ? ('조리 -' + (l * 8) + '%') : '기본 속도'; }
     },
     interior: {
       id: 'interior', name: '인테리어', icon: '🪴', max: 3,
@@ -137,7 +143,7 @@
   };
 
   window.LSK_DATA = {
-    VERSION: '1.0.0',
+    VERSION: '1.0.1',
     THRESH: THRESH,
     RAW: RAW,
     RECIPES: RECIPES,

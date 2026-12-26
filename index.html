@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#f6e7cb">
-<title>저사양 키친 — 동네 작은 식당 (ALPHA v1.0.0)</title>
-<meta name="description" content="저사양 키친 — 1인칭 3D 걷는 식당 & 요리 시뮬레이터. 작은 동네 식당에서 시작해 직접 요리하고 서빙하며 골목 맛집으로 키워 보세요. 계란후라이·라면·볶음밥, 화구 수리와 가게 확장, 레시피는 계속 추가됩니다. Three.js WebGL, 폰/PC.">
+<title>저사양 키친 — 동네 작은 식당 (ALPHA v1.0.1)</title>
+<meta name="description" content="저사양 키친 — 1인칭 3D 걷는 식당 & 요리 시뮬레이터. 작은 동네 식당에서 시작해 직접 요리하고 서빙하며 골목 맛집으로 키워 보세요. 계란후라이·라면·볶음밥, 7단계 튜토리얼 모드, 📖 레시피북, 화구 수리와 가게 확장, 레시피는 계속 추가됩니다. Three.js WebGL, 폰/PC.">
 <meta name="keywords" content="저사양 키친, Low-spec cook, 요리 게임, 식당 시뮬레이터, 3D 웹 게임, Three.js, 모바일 요리게임, 동네 식당">
-<meta property="og:title" content="저사양 키친 — 동네 작은 식당 (ALPHA v1.0.0)">
+<meta property="og:title" content="저사양 키친 — 동네 작은 식당 (ALPHA v1.0.1)">
 <meta property="og:description" content="작은 동네 식당에서 골목 맛집까지. 냉장고에서 재료를 꺼내 도마에서 썰고, 화구에서 볶고, 손님에게 서빙하라!">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://phy533.github.io/Low-spec-cook/">
@@ -15,7 +15,7 @@
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="style.css?v=1">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <div id="app">
@@ -25,7 +25,10 @@
   <!-- ======= HUD ======= -->
   <div id="hud" class="off" aria-label="게임 상태">
     <div class="hud-tl">
-      <div class="money-pill" id="moneyPill" title="보유 자금"><span class="w">₩</span><b id="moneyVal">0</b></div>
+      <div class="tl-row">
+        <div class="money-pill" id="moneyPill" title="보유 자금"><span class="w">₩</span><b id="moneyVal">0</b></div>
+        <div class="clock-pill" id="clockPill" title="영업 시간 (24시간 사이클 · 1시간 = 10초)"><span id="clockIc">☀</span><b id="clockTxt">DAY 1 · 09:00</b></div>
+      </div>
       <div class="sub-pills">
         <div class="spill sat" title="평판"><span>⭐</span><b id="satVal">3.5</b><i class="satbar"><b id="satFill"></b></i></div>
         <div class="spill stage" id="stagePill">1단계 · 작은 동네 식당</div>
@@ -37,13 +40,21 @@
 
     <div class="hud-tr">
       <button class="hbtn wide" id="btnShop" type="button" title="가게 관리 (Tab)">🏪 관리</button>
+      <button class="hbtn wide" id="btnBook" type="button" title="레시피북 (R)">📖 레시피</button>
       <button class="hbtn" id="btnFull" type="button" title="전체화면 (F)" aria-label="전체화면">⛶</button>
       <button class="hbtn" id="btnGear" type="button" title="설정" aria-label="설정">⚙</button>
     </div>
 
+    <div id="tutBar" class="tut-bar off" aria-label="튜토리얼 목표">
+      <span class="tb-no" id="tutStepNo">1/7</span>
+      <span class="tb-ic" id="tutIc">🚶</span>
+      <div class="tb-txt"><b id="tutTitle">이동하기</b><small id="tutSub"></small></div>
+      <span class="tb-pips" id="tutPips" aria-hidden="true"></span>
+      <button id="tutExit" class="tb-exit" type="button">나가기</button>
+    </div>
+
     <div id="orderStrip" class="hud-tc" aria-label="주문 현황"></div>
     <div id="crosshair" aria-hidden="true"></div>
-    <div id="guide" class="guide"></div>
 
     <div id="joy" aria-label="이동 조이스틱">
       <div id="joyBase"></div>
@@ -65,11 +76,12 @@
   <!-- ======= 타이틀 ======= -->
   <div id="title" class="screen">
     <div class="t-card">
-      <div class="t-badge">ALPHA <b>v1.0.0</b> · 1인칭 3D 요리·서빙</div>
+      <div class="t-badge">ALPHA <b>v1.0.1</b> · 1인칭 3D 요리·서빙</div>
       <h1 class="t-name">저사양 <span>키친</span></h1>
       <div class="t-sub">작은 동네 식당 → 인기 골목 맛집<small>냉장고에서 꺼내고 · 도마에서 썰고 · 화구에서 볶아서 손님에게</small></div>
       <div class="t-btns">
         <button class="btn primary big" id="btnStart" type="button">▶ 영업 시작하기</button>
+        <button class="btn tut big" id="btnTutorial" type="button">🎓 튜토리얼 <small>처음이면 여기부터 · 7단계</small></button>
         <div class="t-row">
           <button class="btn ghost sm" id="btnTitleHelp" type="button">📖 조작 방법</button>
           <button class="btn ghost sm" id="btnTitleSet" type="button">⚙ 설정</button>
@@ -110,10 +122,10 @@ window.__LSK_LIBS__ = [
   ] }
 ];
 </script>
-<script src="js/recipes.js?v=1"></script>
-<script src="js/audio.js?v=1"></script>
-<script src="js/world.js?v=1" onerror="window.__lskScriptError=true"></script>
-<script src="js/game.js?v=1" onerror="window.__lskScriptError=true"></script>
+<script src="js/recipes.js?v=2"></script>
+<script src="js/audio.js?v=2"></script>
+<script src="js/world.js?v=2" onerror="window.__lskScriptError=true"></script>
+<script src="js/game.js?v=2" onerror="window.__lskScriptError=true"></script>
 <script>
 (function () {
   var boot = document.getElementById('boot');
